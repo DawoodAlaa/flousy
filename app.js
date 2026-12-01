@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.2.0';
+  const APP_VERSION = '1.3.0';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -280,6 +280,10 @@
     const budget = sum(db.cats, (c) => c.budget || 0);
     let html = '';
 
+    if (ui.updateReady) {
+      html += `<div class="banner upd"><div class="bi">🎉</div><div><b>فيه نسخة جديدة من التطبيق</b>بياناتك مش هتتأثر.</div>
+        <button class="mini-btn" data-act="applyUpdate">حدّث</button></div>`;
+    }
     const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
     if (isIOS && !navigator.standalone && !db.settings.hideInstall) {
       html += `<div class="banner"><div class="bi">📲</div><div><b>ثبّت التطبيق على الموبايل</b>
@@ -772,6 +776,10 @@
         ${seg('theme', s.theme, [['auto', 'تلقائي'], ['light', 'فاتح'], ['dark', 'غامق']])}
         <div class="rows"><button class="setting" data-act="editCats"><div><div>التصنيفات والميزانية</div><div class="s">${db.cats.length} تصنيف</div></div><span class="chev">‹</span></button></div>
       </div>
+      <div class="card"><div class="card-title"><h3>🔄 التحديث</h3></div><div class="rows">
+        <button class="setting" data-act="checkUpdate"><div><div>${ui.updateReady ? '<b class="pos">فيه تحديث جاهز — دوس هنا</b>' : 'دوّر على تحديث'}</div>
+          <div class="s">النسخة اللي عندك ${APP_VERSION} · محتاج نت</div></div><span class="chev">‹</span></button>
+      </div></div>
       <div class="card"><div class="card-title"><h3>📊 بياناتك</h3></div>
         <div class="muted" style="font-size:14px">${db.wallets.length} محفظة · ${db.people.length} شخص · ${db.tx.length} حركة دين · ${db.plans.length} خطة أقساط · ${db.expenses.length} مصروف · ${db.moves.filter((m) => m.type === 'income').length} دخل</div>
         <button class="btn danger block" style="margin-top:12px" data-act="wipe">مسح كل البيانات</button>
@@ -913,6 +921,7 @@
     else {
       document.body.classList.remove('privacy');
       if (db.settings.pin && hiddenAt && Date.now() - hiddenAt > 60000) showLock();
+      quietCheck();
     }
   });
 
@@ -959,6 +968,8 @@
       render();
     },
     closeSheet: () => closeSheet(),
+    checkUpdate: () => checkUpdate(),
+    applyUpdate: () => applyUpdate(),
     hideInstall: () => { db.settings.hideInstall = true; save(); render(); },
     goDebts: (d) => { ui.tab = 'debts'; ui.debtFilter = d.f; render(); window.scrollTo(0, 0); },
     goPlans: (d) => { ui.tab = 'plans'; ui.planDir = d.dir; render(); window.scrollTo(0, 0); },
@@ -1343,6 +1354,55 @@
     }
   });
 
+  // ===================== التحديث =====================
+  let swReg = null, reloading = false, lastCheck = 0;
+  const hadController = 'serviceWorker' in navigator && !!navigator.serviceWorker.controller;
+  function markUpdateReady() { if (!ui.updateReady) { ui.updateReady = true; render(); } }
+  function watchWorker(w) {
+    if (!w) return;
+    const chk = () => { if (w.state === 'installed' && navigator.serviceWorker.controller) markUpdateReady(); };
+    chk(); w.addEventListener('statechange', chk);
+  }
+  async function setupSW() {
+    if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
+    try { swReg = await navigator.serviceWorker.register('sw.js'); } catch (e) { return; }
+    if (swReg.waiting && navigator.serviceWorker.controller) markUpdateReady();
+    swReg.addEventListener('updatefound', () => watchWorker(swReg.installing));
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return; // أول تثبيت مش محتاج ريلود
+      reloading = true; location.reload();
+    });
+    quietCheck();
+  }
+  function quietCheck() {
+    if (!swReg || !navigator.onLine || Date.now() - lastCheck < 10 * 60000) return;
+    lastCheck = Date.now();
+    swReg.update().catch(() => {});
+  }
+  function applyUpdate() {
+    const w = swReg?.waiting;
+    if (!w) { location.reload(); return; }
+    toast('بيتحدّث…');
+    w.postMessage({ type: 'SKIP_WAITING' });
+    setTimeout(() => { if (!reloading) location.reload(); }, 4000);
+  }
+  async function checkUpdate() {
+    if (!swReg) return toast('التحديث بيشتغل من التطبيق المتثبت بس', true);
+    if (swReg.waiting) return applyUpdate();
+    if (!navigator.onLine) return toast('محتاج نت عشان تدوّر على تحديث', true);
+    toast('بدوّر على تحديث…');
+    lastCheck = Date.now();
+    try { await swReg.update(); } catch (e) { return toast('مقدرتش أوصل للموقع، جرّب تاني', true); }
+    const w = swReg.installing || swReg.waiting;
+    if (!w) return toast(`عندك آخر نسخة ✓ (${APP_VERSION})`);
+    if (w.state === 'installed') return applyUpdate();
+    toast('بينزّل التحديث…');
+    w.addEventListener('statechange', () => {
+      if (w.state === 'installed') applyUpdate();
+      else if (w.state === 'redundant') toast('التحديث منزلش، جرّب تاني', true);
+    });
+  }
+
   function applyTheme() {
     const t = db.settings.theme;
     if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
@@ -1354,7 +1414,5 @@
   render();
   showLock();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
-  }
+  window.addEventListener('load', setupSW);
 })();

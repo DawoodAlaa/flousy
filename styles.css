@@ -242,6 +242,7 @@ button.row:active { background: var(--surface-2); }
 .banner { display: flex; gap: 12px; align-items: flex-start; background: var(--warn-soft); color: var(--text); border-radius: 16px; padding: 12px 14px; margin-bottom: 14px; font-size: 14px; }
 .banner .bi { font-size: 22px; line-height: 1.2; }
 .banner b { display: block; }
+.banner.upd { background: var(--primary-soft); align-items: center; }
 .banner .x { margin-inline-start: auto; color: var(--muted); font-size: 18px; padding: 0 4px; }
 
 .search { width: 100%; padding: 11px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); margin-bottom: 12px; font-size: 16px; }

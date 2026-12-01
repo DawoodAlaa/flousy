@@ -1,6 +1,6 @@
 /* Service worker: بيخلي التطبيق يشتغل من غير نت.
-   لما تعدّل أي ملف، غيّر رقم VERSION عشان الموبايل ياخد النسخة الجديدة. */
-const VERSION = 'flousy-v1.2.0';
+   لما تعدّل أي ملف، غيّر رقم VERSION عشان الموبايل يلاقي التحديث ويظهر زرار «حدّث». */
+const VERSION = 'flousy-v1.3.0';
 const ASSETS = [
   './',
   './index.html',
@@ -12,8 +12,13 @@ const ASSETS = [
   './icons/icon-512.png',
 ];
 
+// بينزّل النسخة الجديدة كلها من النت (مش من كاش المتصفح)، ويستنى لحد ما المستخدم يدوس «حدّث»
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' })))));
+});
+
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (e) => {
@@ -24,7 +29,7 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-// من الكاش الأول (سريع وأوفلاين)، وبعدين يحدّث الكاش في الخلفية لو فيه نت
+// من الكاش دايمًا (سريع وأوفلاين). التحديثات بتيجي بس لما VERSION يتغيّر.
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
@@ -32,11 +37,14 @@ self.addEventListener('fetch', (e) => {
     caches.open(VERSION).then(async (cache) => {
       const key = req.mode === 'navigate' ? './index.html' : req;
       const cached = await cache.match(key, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => { if (res && res.ok) cache.put(key, res.clone()); return res; })
-        .catch(() => null);
-      if (cached) { e.waitUntil(network); return cached; }
-      return (await network) || new Response('أوفلاين', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      if (cached) return cached;
+      try {
+        const res = await fetch(req);
+        if (res && res.ok) cache.put(key, res.clone());
+        return res;
+      } catch (err) {
+        return new Response('أوفلاين', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
     })
   );
 });
