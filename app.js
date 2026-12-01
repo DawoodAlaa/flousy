@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.2.0';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -15,7 +15,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const nf = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-  const money = (n, sign = '') => `<span class="amt"><bdi>${sign}${nf.format(r2(Math.abs(n)))}</bdi> <small>ج.م</small></span>`;
+  const money = (n, sign = '') => `<span class="amt"><bdi>${r2(Math.abs(n)) === 0 ? '' : sign}${nf.format(r2(Math.abs(n)))}</bdi> <small>ج.م</small></span>`;
   const moneyTxt = (n) => `${nf.format(r2(Math.abs(n)))} ج.م`;
 
   const LOC = 'ar-EG-u-nu-latn';
@@ -437,7 +437,7 @@
       <h3>الحركات (${txs.length})</h3>
       ${txs.length ? `<div class="card" style="padding-block:4px"><div class="rows">${txs.map((t) => `
         <div class="row">
-          <div class="grow"><div class="t">${TX_KINDS[t.kind].label}</div><div class="s">${fDate(t.date)}${t.note ? ' · ' + esc(t.note) : ''}</div></div>
+          <button class="grow" style="text-align:start" data-act="editTx" data-id="${t.id}"><div class="t">${TX_KINDS[t.kind].label} ${t.wallet ? `<small>· ${esc(walletName(t.wallet))}</small>` : ''}</div><div class="s">${fDate(t.date)}${t.note ? ' · ' + esc(t.note) : ''}</div></button>
           <div class="end ${TX_KINDS[t.kind].sign > 0 ? 'pos' : 'neg'}">${money(t.amount, TX_KINDS[t.kind].sign > 0 ? '+' : '−')}</div>
           <button class="del-btn" data-act="delTx" data-id="${t.id}" aria-label="حذف">🗑</button>
         </div>`).join('')}</div></div>` : '<p class="muted">مفيش حركات لسه.</p>'}
@@ -448,23 +448,65 @@
       <button class="btn danger block" style="margin-top:10px" data-act="delPerson" data-id="${pid}">حذف ${esc(p.name)} وكل حركاته</button>`;
   }
 
-  function txForm({ pid = '', kind = 'lend' } = {}) {
+  // السلف الجديدة غالبًا بتكون ديون قديمة بتتسجل، فمبتأثرش على الرصيد إلا لو اخترت.
+  // السداد غالبًا بيحصل دلوقتي، فبيتخصم/يتزود من المحفظة الأساسية.
+  const txDefaultWallet = (kind) => (kind === 'repaid' || kind === 'payback' ? mainWallet() || '' : '');
+  const TX_MOVE = {
+    lend:    { q: 'الفلوس دي طلعت من محفظتك دلوقتي؟', yes: 'أيوه، طلعت من', dir: -1, rec: 'هيتسجل إن ليك عنده' },
+    repaid:  { q: 'الفلوس دي دخلت في إيدك؟',          yes: 'أيوه، دخلت في', dir: +1, rec: 'اللي ليك عنده هيقل' },
+    borrow:  { q: 'الفلوس دي دخلت في إيدك دلوقتي؟',   yes: 'أيوه، دخلت في', dir: +1, rec: 'هيتسجل إن عليك ليه' },
+    payback: { q: 'الفلوس دي طلعت من محفظتك؟',       yes: 'أيوه، طلعت من', dir: -1, rec: 'اللي عليك ليه هيقل' },
+  };
+
+  function txForm({ pid = '', kind = 'lend', id = '' } = {}) {
+    const t = id ? db.tx.find((x) => x.id === id) : null;
+    if (t) { pid = t.pid; kind = t.kind; }
     const p = pid && db.people.find((x) => x.id === pid);
+    const wSel = t ? (t.wallet || '') : txDefaultWallet(kind);
     return `<form data-form="tx" autocomplete="off">
-      <h2>${p ? 'حركة مع ' + esc(p.name) : 'دين أو سداد'}</h2>
+      <h2>${t ? 'تعديل حركة' : p ? 'حركة مع ' + esc(p.name) : 'دين أو سداد'}</h2>
       <input type="hidden" name="pid" value="${esc(pid)}">
+      <input type="hidden" name="id" value="${esc(id)}">
       ${p ? '' : `<label class="field"><span>الاسم</span><input name="name" list="peopleNames" required placeholder="اسم الشخص">
         <datalist id="peopleNames">${db.people.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist></label>`}
       <div class="chips kinds">${Object.entries(TX_KINDS).map(([k, v]) =>
         `<label><input type="radio" name="kind" value="${k}" ${k === kind ? 'checked' : ''}><span>${v.label}</span></label>`).join('')}</div>
-      <label class="field amount"><span>المبلغ</span><input name="amount" inputmode="decimal" placeholder="0" required ${p ? 'autofocus' : ''}></label>
+      <label class="field amount"><span>المبلغ</span><input name="amount" inputmode="decimal" placeholder="0" required value="${t ? t.amount : ''}" ${p && !t ? 'autofocus' : ''}></label>
       <div class="two">
-        <label class="field"><span>التاريخ</span><input type="date" name="date" value="${today()}" required></label>
-        <label class="field"><span>ملاحظة</span><input name="note" placeholder="اختياري"></label>
+        <label class="field"><span>التاريخ</span><input type="date" name="date" value="${t ? t.date : today()}" required></label>
+        <label class="field"><span>ملاحظة</span><input name="note" placeholder="اختياري" value="${esc(t?.note)}"></label>
       </div>
-      ${walletField(undefined, { label: 'الفلوس طلعت من / دخلت في', hint: 'لو ده دين قديم من قبل ما تسجّل رصيدك، اختار «ميأثرش على رصيدي».' })}
+      ${db.wallets.length ? `<div class="field"><span id="txQ">${TX_MOVE[kind].q}</span>
+        <select name="wallet" ${t ? 'data-touched="1"' : ''}>
+          <option value="" ${wSel === '' ? 'selected' : ''}>لا — دين قديم، ميأثرش على رصيدي</option>
+          ${db.wallets.map((w) => `<option value="${w.id}" ${w.id === wSel ? 'selected' : ''} data-yes="1">${TX_MOVE[kind].yes} ${esc(w.icon)} ${esc(w.name)}</option>`).join('')}
+        </select></div>
+        <div class="preview" id="txEffect"></div>` : ''}
       <button class="btn primary block">حفظ</button>
+      ${t ? `<button type="button" class="btn danger block" style="margin-top:10px" data-act="delTx" data-id="${t.id}">حذف الحركة</button>` : ''}
     </form>`;
+  }
+
+  // بيوضح قبل الحفظ: رصيدك هيتغير ولا لأ
+  function updateTxForm(f, kindChanged) {
+    const sel = f.wallet;
+    if (!sel) return;
+    const kind = f.kind.value, mv = TX_MOVE[kind];
+    $('#txQ').textContent = mv.q;
+    for (const o of sel.options) if (o.dataset.yes) {
+      const w = db.wallets.find((x) => x.id === o.value);
+      o.textContent = `${mv.yes} ${w.icon} ${w.name}`;
+    }
+    if (kindChanged && !sel.dataset.touched) sel.value = txDefaultWallet(kind);
+    const amt = parseAmount(f.amount.value) || 0;
+    const fx = $('#txEffect');
+    const label = mv.rec;
+    if (!sel.value) { fx.innerHTML = `${label} ${amt ? moneyTxt(amt) : ''}، و<b>رصيدك مش هيتغير</b>.`; return; }
+    const t = f.id.value ? db.tx.find((x) => x.id === f.id.value) : null;
+    let bal = walletBalances().get(sel.value) || 0;
+    if (t && t.wallet === sel.value) bal = r2(bal + TX_KINDS[t.kind].sign * t.amount); // نشيل الحركة القديمة من الحساب
+    const after = r2(bal + mv.dir * amt);
+    fx.innerHTML = `${label} ${amt ? moneyTxt(amt) : ''}، و<b>${walletName(sel.value)} ${mv.dir > 0 ? 'هيزيد' : 'هينقص'}</b>${amt ? ` ← يبقى ${after < 0 ? '−' : ''}${moneyTxt(after)}` : ''}.`;
   }
 
   function personForm(pid = '') {
@@ -923,7 +965,15 @@
     month: (d) => { ui.month = shiftMonth(ui.month, Number(d.d)); render(); },
 
     // ديون
-    addTx: (d) => openSheet(txForm({ pid: d.pid || '', kind: d.kind || 'lend' }), d.pid ? { type: 'txFromPerson', id: d.pid } : null),
+    addTx: (d) => {
+      openSheet(txForm({ pid: d.pid || '', kind: d.kind || 'lend' }), d.pid ? { type: 'txFromPerson', id: d.pid } : null);
+      const f = $('form[data-form="tx"]'); if (f) updateTxForm(f, false);
+    },
+    editTx: (d) => {
+      const t = db.tx.find((x) => x.id === d.id); if (!t) return;
+      openSheet(txForm({ id: t.id }), { type: 'txEdit', id: t.pid });
+      updateTxForm($('form[data-form="tx"]'), false);
+    },
     newPerson: () => openSheet(personForm()),
     openPerson: (d) => openSheet(personSheet(d.id), { type: 'person', id: d.id }),
     editPerson: (d) => openSheet(personForm(d.id), { type: 'editPerson', id: d.id }),
@@ -931,7 +981,9 @@
       const t = db.tx.find((x) => x.id === d.id);
       if (!t || !confirm(`تمسح الحركة دي؟\n${TX_KINDS[t.kind].label} ${moneyTxt(t.amount)} — ${fDate(t.date)}`)) return;
       db.tx = db.tx.filter((x) => x.id !== d.id);
-      afterChange(); toast('اتمسحت');
+      if (sheetCtx?.type === 'txEdit') { save(); render(); openSheet(personSheet(t.pid), { type: 'person', id: t.pid }); }
+      else afterChange();
+      toast('اتمسحت');
     },
     delPerson: (d) => {
       const p = findPerson(d.id);
@@ -1132,10 +1184,14 @@
         if (!p) { p = { id: uid(), name, phone: '', note: '', created: Date.now() }; db.people.push(p); }
         pid = p.id;
       }
-      db.tx.push({ id: uid(), pid, kind: fd.get('kind'), amount: r2(amount), date: fd.get('date') || today(), note: (fd.get('note') || '').trim(), wallet: fd.get('wallet') || null, created: Date.now() });
+      const data = { kind: fd.get('kind'), amount: r2(amount), date: fd.get('date') || today(), note: (fd.get('note') || '').trim(), wallet: fd.get('wallet') || null };
+      const id = fd.get('id');
+      const old = id && db.tx.find((x) => x.id === id);
+      if (old) Object.assign(old, data);
+      else db.tx.push({ id: uid(), pid, ...data, created: Date.now() });
       save(); render();
       openSheet(personSheet(pid), { type: 'person', id: pid });
-      toast('اتسجلت ✓');
+      toast(old ? 'اتعدلت ✓' : 'اتسجلت ✓');
     },
     person(f, fd) {
       const name = (fd.get('name') || '').trim();
@@ -1253,10 +1309,17 @@
     if (e.target.id === 'peopleSearch') { ui.search = e.target.value; $('#peopleList').innerHTML = peopleListHTML(); }
     const pf = e.target.closest('form[data-form="plan"]');
     if (pf) updatePlanPreview(pf);
+    const tf = e.target.closest('form[data-form="tx"]');
+    if (tf) updateTxForm(tf, false);
   });
   document.addEventListener('change', (e) => {
     const pf = e.target.closest('form[data-form="plan"]');
     if (pf) updatePlanPreview(pf);
+    const tf = e.target.closest('form[data-form="tx"]');
+    if (tf) {
+      if (e.target.name === 'wallet') e.target.dataset.touched = '1';
+      updateTxForm(tf, e.target.name === 'kind');
+    }
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet(); });
 

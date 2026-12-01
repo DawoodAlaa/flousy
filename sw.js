@@ -1,6 +1,6 @@
 /* Service worker: بيخلي التطبيق يشتغل من غير نت.
    لما تعدّل أي ملف، غيّر رقم VERSION عشان الموبايل ياخد النسخة الجديدة. */
-const VERSION = 'flousy-v1.1.0';
+const VERSION = 'flousy-v1.2.0';
 const ASSETS = [
   './',
   './index.html',
