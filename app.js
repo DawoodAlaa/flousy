@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.8.0';
+  const APP_VERSION = '1.9.0';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -168,9 +168,116 @@
     return freshDB();
   }
   let db = load();
+
+  // ===================== الأصوات والحركة =====================
+  const motionOn = () => db.settings.motion !== 'off' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let actx = null;
+  // الآيفون مبيسمحش بالصوت غير بعد لمسة
+  function wakeAudio() {
+    if (db.settings.sound === 'off') return;
+    try {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (!C) return;
+      if (!actx) actx = new C();
+      if (actx.state !== 'running') actx.resume().catch(() => {});
+    } catch (e) { actx = null; }
+  }
+  function tone(freq, at, dur, { type = 'sine', vol = 0.12, to } = {}) {
+    const t = actx.currentTime + at, o = actx.createOscillator(), g = actx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(actx.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  const SOUNDS = {
+    tap: () => tone(520, 0, 0.045, { type: 'triangle', vol: 0.05, to: 380 }),
+    ok: () => { tone(660, 0, 0.1); tone(990, 0.08, 0.16); },
+    out: () => { tone(600, 0, 0.12, { type: 'triangle', to: 330 }); tone(300, 0.1, 0.2, { type: 'triangle', to: 180 }); },
+    in: () => { tone(988, 0, 0.09, { type: 'square', vol: 0.06 }); tone(1319, 0.08, 0.35, { type: 'square', vol: 0.06 }); },
+    jar: () => [1568, 2093, 1760, 2637].forEach((f, i) => tone(f, i * 0.09, 0.18, { vol: 0.09 })),
+    win: () => [523, 659, 784, 1047, 784, 1047].forEach((f, i) => tone(f, 0.25 + i * 0.11, i === 5 ? 0.6 : 0.16, { type: 'triangle', vol: 0.14 })),
+    del: () => tone(260, 0, 0.18, { to: 110, vol: 0.12 }),
+    err: () => { tone(160, 0, 0.13, { type: 'sawtooth', vol: 0.08 }); tone(130, 0.15, 0.2, { type: 'sawtooth', vol: 0.08 }); },
+  };
+  function sfx(name) {
+    if (!actx || db.settings.sound === 'off') return;
+    try { SOUNDS[name](); } catch (e) { /* مفيش صوت */ }
+  }
+  // فلوس بتطير (صرف) أو بتنزل (دخل وتحويش)
+  function fly(emoji, dir) {
+    if (!motionOn() || document.hidden) return;
+    const box = document.createElement('div');
+    box.className = 'fly ' + dir;
+    box.innerHTML = Array.from({ length: 8 }, (_, i) =>
+      `<i style="left:${12 + Math.random() * 76}%;--x:${Math.random() * 120 - 60}px;animation-delay:${i * 55}ms">${emoji}</i>`).join('');
+    document.body.appendChild(box);
+    setTimeout(() => box.remove(), 1800);
+  }
+  // بنعرف إيه اللي حصل من الفرق في البيانات، ونطلع الصوت المناسب
+  function snap() {
+    const count = (type, plus) => db.moves.filter((m) => m.type === type && (!plus || m.amount > 0)).length;
+    return {
+      inc: count('income'), sv: count('save', true), exp: db.expenses.length, tx: db.tx.length,
+      paid: db.plans.reduce((n, p) => n + p.items.filter((i) => i.paid).length, 0),
+      all: ['people', 'tx', 'plans', 'expenses', 'moves', 'subs', 'goals', 'wallets', 'quick', 'cats'].reduce((n, k) => n + db[k].length, 0),
+    };
+  }
+  let lastSnap = snap();
+  function feedback() {
+    const b = lastSnap, n = (lastSnap = snap());
+    if (n.all < b.all) sfx('del');
+    else if (n.inc > b.inc) { sfx('in'); fly('💰', 'down'); }
+    else if (n.sv > b.sv) { sfx('jar'); fly('🪙', 'down'); }
+    else if (n.exp > b.exp || n.paid > b.paid) { sfx('out'); fly('💸', 'up'); }
+    else if (n.tx > b.tx || n.all > b.all) sfx('ok');
+  }
+  // الأرقام بتعد والدايرة بتتملي
+  const lastNum = {};
+  function tween(from, to, step, done) {
+    const start = performance.now(), ms = 650;
+    let over = false;
+    const end = () => { if (!over) { over = true; done(); } };
+    const frame = (now) => {
+      if (over) return;
+      const k = Math.min(1, (now - start) / ms);
+      if (k >= 1) return end();
+      step(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    setTimeout(end, ms + 100); // الرقم الصح لازم يظهر حتى لو الحركة وقفت
+  }
+  function countEl(el, key) {
+    const text = el.textContent, m = text.match(/^([^0-9]*)([0-9,]+(?:\.[0-9]+)?)$/);
+    if (!m) return;
+    const to = Number(m[2].replace(/,/g, ''));
+    const from = key ? lastNum[key] ?? 0 : 0;
+    if (key) lastNum[key] = to;
+    if (from === to) return;
+    tween(from, to, (v) => { el.textContent = m[1] + Math.round(v).toLocaleString('en-US'); }, () => { el.textContent = text; });
+  }
+  function animateNumbers(view, entering) {
+    if (!motionOn() || document.hidden) return;
+    const ring = view.querySelector('.ring');
+    if (ring) {
+      const to = Number(ring.style.getPropertyValue('--p')) || 0, from = lastNum.pct ?? 0;
+      lastNum.pct = to;
+      if (from !== to) tween(from, to, (v) => ring.style.setProperty('--p', v.toFixed(1)), () => ring.style.setProperty('--p', to));
+      const big = ring.querySelector('.ring-in b bdi');
+      if (big) countEl(big, 'ring');
+    }
+    const cash = view.querySelector('.hero-cash .amt bdi');
+    if (cash) countEl(cash, 'cash');
+    if (entering) view.querySelectorAll('.stat .v bdi').forEach((el) => countEl(el));
+  }
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(db)); }
-    catch (e) { toast('مقدرتش أحفظ! ممكن المساحة تكون خلصت', true); }
+    catch (e) { toast('مقدرتش أحفظ! ممكن المساحة تكون خلصت', true); return; }
+    feedback();
   }
   const hasData = () => db.people.length || db.plans.length || db.expenses.length || db.wallets.length;
 
@@ -303,6 +410,7 @@
   function toast(msg, err = false) {
     const t = $('#toast');
     t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
+    if (err) sfx('err');
     clearTimeout(toastT); toastT = setTimeout(() => { t.className = ''; }, 2400);
   }
 
@@ -311,6 +419,7 @@
     clearTimeout(sheetTimer);
     sheetCtx = ctx;
     const w = $('#sheet'), body = $('#sheetBody');
+    body.classList.add('enter');
     body.innerHTML = html;
     w.hidden = false;
     $('.sheet', w).scrollTop = 0;
@@ -321,6 +430,7 @@
   }
   function refreshSheet(html) {
     const s = $('.sheet'); const top = s.scrollTop;
+    $('#sheetBody').classList.remove('enter');
     $('#sheetBody').innerHTML = html; s.scrollTop = top;
   }
   function closeSheet() {
@@ -340,7 +450,11 @@
     $('#gearBtn').hidden = ui.tab !== 'home';
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
     const v = $('#view');
+    const entering = v.dataset.tab !== ui.tab;
+    v.dataset.tab = ui.tab;
+    v.classList.toggle('enter', entering);
     v.innerHTML = VIEWS[ui.tab]();
+    animateNumbers(v, entering);
     if (ui.tab === 'debts') { const s = $('#peopleSearch'); if (s) s.value = ui.search; }
   }
 
@@ -1159,6 +1273,10 @@
       </div></div>
       <div class="card"><div class="card-title"><h3>🎨 الشكل</h3></div>
         ${seg('theme', s.theme, [['auto', 'تلقائي'], ['light', 'فاتح'], ['dark', 'غامق']])}
+        <p class="hint">🔊 الأصوات</p>
+        ${seg('sound', s.sound || 'on', [['on', 'شغالة'], ['off', 'مقفولة']])}
+        <p class="hint">✨ الحركة</p>
+        ${seg('motion', s.motion || 'on', [['on', 'شغالة'], ['off', 'هادية']])}
         <div class="rows"><button class="setting" data-act="editCats"><div><div>التصنيفات والميزانية</div><div class="s">${db.cats.length} تصنيف</div></div><span class="chev">‹</span></button></div>
       </div>
       <div class="card"><div class="card-title"><h3>🔄 التحديث</h3></div><div class="rows">
@@ -1394,8 +1512,10 @@
       <ellipse cx="50" cy="129" rx="36" ry="5.5" fill="#000" opacity=".22"/>
       <path d="${body}" class="jar-back"/>
       <g clip-path="url(#k${n})">
+        <g class="jar-fill">
         ${level ? `<rect x="0" y="${top}" width="100" height="${130 - top}" fill="url(#f${n})"/><ellipse cx="50" cy="${top}" rx="42" ry="6" fill="#fde68a"/>` : ''}
         ${coins}
+        </g>
         <rect x="0" y="20" width="100" height="110" fill="url(#g${n})"/>
         <rect x="19" y="50" width="7" height="58" rx="3.5" fill="#fff" opacity=".38"/>
       </g>
@@ -1421,7 +1541,8 @@
   }
 
   function celebrate() {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    sfx('win');
+    if (!motionOn()) return;
     const box = document.createElement('div');
     box.className = 'confetti';
     box.innerHTML = Array.from({ length: 40 }, (_, i) =>
@@ -1803,6 +1924,10 @@
     topAction: () => ({ debts: ACT.addTx, plans: ui.planDir === 'subs' ? ACT.addRecurring : ACT.addPlan, expenses: ACT.addExpense, goals: ACT.addGoal })[ui.tab]?.({}),
     seg: (d) => {
       if (d.name === 'theme') { db.settings.theme = d.v; applyTheme(); save(); }
+      else if (d.name === 'sound' || d.name === 'motion') {
+        db.settings[d.name] = d.v; applyTheme(); save();
+        if (d.name === 'sound' && d.v === 'on') { wakeAudio(); sfx('in'); }
+      }
       else ui[d.name] = d.v;
       render();
     },
@@ -2365,6 +2490,10 @@
   };
 
   // ===================== ربط الأحداث =====================
+  document.addEventListener('pointerdown', wakeAudio, true);
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('button, .chips label, .seg label, .check')) sfx('tap');
+  }, true);
   document.addEventListener('click', (e) => {
     const w = $('#sheet');
     if (e.target === w) { closeSheet(); return; }
@@ -2483,6 +2612,7 @@
   }
 
   function applyTheme() {
+    document.documentElement.classList.toggle('calm', !motionOn());
     const t = db.settings.theme;
     if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
     else delete document.documentElement.dataset.theme;

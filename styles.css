@@ -690,3 +690,46 @@ main { padding-bottom: calc(182px + var(--safe-b)); }
 .hero-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(0, 0, 0, .25); }
 .choice .card.wide { grid-column: 1 / -1; padding: 14px 10px; }
 .verdict.warn { background: var(--warn-soft); }
+
+/* ===== v1.9 — الحركة ===== */
+#view.enter > *, #sheetBody.enter > :not(form), #sheetBody.enter > form > * { animation: rise .45s cubic-bezier(.2, .9, .3, 1.15) backwards; }
+#view.enter > :nth-child(2), #sheetBody.enter > form > :nth-child(2), #sheetBody.enter > :nth-child(2) { animation-delay: 60ms; }
+#view.enter > :nth-child(3), #sheetBody.enter > form > :nth-child(3), #sheetBody.enter > :nth-child(3) { animation-delay: 120ms; }
+#view.enter > :nth-child(4), #sheetBody.enter > form > :nth-child(4), #sheetBody.enter > :nth-child(4) { animation-delay: 180ms; }
+#view.enter > :nth-child(5), #sheetBody.enter > form > :nth-child(5), #sheetBody.enter > :nth-child(5) { animation-delay: 240ms; }
+#view.enter > :nth-child(n+6), #sheetBody.enter > form > :nth-child(n+6), #sheetBody.enter > :nth-child(n+6) { animation-delay: 300ms; }
+@keyframes rise { from { opacity: 0; transform: translateY(22px) scale(.96); } }
+.enter .bar > i { transform-origin: right; animation: grow .9s .2s cubic-bezier(.2, .8, .2, 1) backwards; }
+@keyframes grow { from { transform: scaleX(0); } }
+.enter .jar-fill { animation: fill-up 1.2s .15s cubic-bezier(.25, .9, .3, 1) backwards; }
+@keyframes fill-up { from { transform: translateY(95px); } }
+.enter .mc i { transform-origin: bottom; animation: grow-y .7s .2s backwards; }
+@keyframes grow-y { from { transform: scaleY(0); } }
+.enter .emoji, .choice .ci { animation: pop-in .5s .2s cubic-bezier(.2, 1.6, .4, 1) backwards; }
+@keyframes pop-in { from { scale: .3; opacity: 0; } }
+.tab.active svg { animation: hop .45s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes hop { 40% { translate: 0 -6px; scale: 1.15; } }
+.fab svg { transition: rotate .25s; }
+.fab:active svg { rotate: 90deg; }
+.fab { animation: breathe 3.2s ease-in-out infinite; }
+@keyframes breathe { 50% { scale: 1.06; } }
+#toast.show { animation: toast-pop .4s cubic-bezier(.2, 1.8, .4, 1); }
+@keyframes toast-pop { from { scale: .6; } }
+.banner .bi { animation: wiggle 1s 1s 2; }
+@keyframes wiggle { 25% { rotate: -14deg; } 50% { rotate: 12deg; } 75% { rotate: -6deg; } }
+.ring.over { animation: throb 1.4s ease-in-out infinite; }
+@keyframes throb { 50% { scale: 1.04; } }
+.undo { animation: rise .35s backwards; }
+
+.fly { position: fixed; inset: 0; z-index: 85; pointer-events: none; overflow: hidden; }
+.fly i { position: absolute; font-style: normal; font-size: 30px; }
+.fly.up i { bottom: 90px; animation: fly-up 1.2s ease-out both; }
+.fly.down i { top: -40px; animation: fly-down 1.3s ease-in both; }
+@keyframes fly-up { from { opacity: 0; scale: .5; } 20% { opacity: 1; } to { opacity: 0; translate: var(--x) -55vh; rotate: 40deg; } }
+@keyframes fly-down { from { opacity: 0; } 20% { opacity: 1; } to { opacity: 0; translate: var(--x) 62vh; rotate: -50deg; } }
+
+html.calm *, html.calm *::before, html.calm *::after { animation: none !important; transition: none !important; }
+html.calm .jar.drop .drop-coin { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
