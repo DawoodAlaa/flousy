@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.5.0';
+  const APP_VERSION = '1.6.0';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -77,8 +77,15 @@
     const g = (p) => parseInt(String(wrap.querySelector(`[data-part="${p}"]`).value).replace(/[٠-٩]/g, (c) => '٠١٢٣٤٥٦٧٨٩'.indexOf(c)), 10);
     const d = g('d'), m = g('m'), y = g('y');
     if (!(m >= 1 && m <= 12) || !(d >= 1 && d <= 31) || !(y >= 2000 && y <= 2100)) return null;
-    return `${y}-${pad(m)}-${pad(Math.min(d, new Date(y, m, 0).getDate()))}`;
+    if (d > new Date(y, m, 0).getDate()) return null;
+    return `${y}-${pad(m)}-${pad(d)}`;
   }
+  // نفس اليوم في كل شهر (31 في الشهر القصير = آخر يوم، وبعدها يرجع 31)
+  const withDay = (iso, day) => {
+    if (!day) return iso;
+    const [y, m] = iso.split('-').map(Number);
+    return `${y}-${pad(m)}-${pad(Math.min(day, new Date(y, m, 0).getDate()))}`;
+  };
 
   // «يوم كام في الشهر» + «الشهر ده / الشهر الجاي» → أول ميعاد
   function dayField(day, first = 'this', label = 'يوم كام في الشهر؟') {
@@ -122,16 +129,16 @@
   function freshDB() {
     return {
       v: 1,
-      people: [], tx: [], plans: [], expenses: [], wallets: [], moves: [], subs: [], goals: [],
+      people: [], tx: [], plans: [], expenses: [], wallets: [], moves: [], subs: [], goals: [], quick: [],
       cats: DEFAULT_CATS.map(([id, icon, name]) => ({ id, icon, name, budget: 0 })),
-      settings: { pin: null, theme: 'auto', lastBackup: null, hideInstall: false, m2: true },
+      settings: { pin: null, theme: 'auto', lastBackup: null, hideInstall: false, m2: true, m3: true },
     };
   }
   function normalize(d) {
     const f = freshDB();
     if (!d || typeof d !== 'object') return f;
     const o = { ...f, ...d, settings: { ...f.settings, ...(d.settings || {}) } };
-    for (const k of ['people', 'tx', 'plans', 'expenses', 'cats', 'wallets', 'moves', 'subs', 'goals']) if (!Array.isArray(o[k])) o[k] = f[k];
+    for (const k of ['people', 'tx', 'plans', 'expenses', 'cats', 'wallets', 'moves', 'subs', 'goals', 'quick']) if (!Array.isArray(o[k])) o[k] = f[k];
     for (const id of ['inst', 'other']) {
       if (!o.cats.some((c) => c.id === id)) o.cats.push(f.cats.find((c) => c.id === id));
     }
@@ -141,6 +148,18 @@
         if (!o.cats.some((c) => c.id === id)) o.cats.splice(Math.max(0, o.cats.findIndex((c) => c.id === 'inst')), 0, { ...f.cats.find((c) => c.id === id) });
       }
       o.settings.m2 = true;
+    }
+    // دمج تصنيف «اشتراك» اللي اتعمل بالإيد مع «اشتراكات» (مرة واحدة بس)
+    if (!(d.settings && d.settings.m3)) {
+      const main = o.cats.find((c) => c.id === 'subs');
+      if (main) for (const c of o.cats.filter((x) => x.id !== 'subs' && ['اشتراك', 'اشتراكات'].includes((x.name || '').trim()))) {
+        for (const e of o.expenses) if (e.cat === c.id) e.cat = 'subs';
+        for (const x of o.subs) if (x.cat === c.id) x.cat = 'subs';
+        if (c.budget) main.budget = (main.budget || 0) + c.budget;
+        if (c.target) main.target = (main.target || 0) + c.target;
+        o.cats = o.cats.filter((x) => x !== c);
+      }
+      o.settings.m3 = true;
     }
     return o;
   }
@@ -334,8 +353,18 @@
 
   // ===================== الالتزامات الباقية في الشهر =====================
   const monthEndOf = (ym) => addDays(addMonths(ym + '-01', 1), -1);
+  // المرتب الجاي: أكبر دخل ثابت (شهري/أسبوعي) ميعاده خلال 45 يوم
+  function nextPayday() {
+    const sub = db.subs.filter((x) => x.active !== false && isInc(x) && x.freq !== 'y1').sort((a, b) => b.amount - a.amount)[0];
+    if (!sub) return null;
+    const date = subNext(sub), n = daysBetween(today(), date);
+    return n > 0 && n <= 45 ? { date, sub } : null;
+  }
+  // اللي لازم يتحجز من الفلوس اللي معاك لحد المرتب الجاي (أو آخر الشهر)
   function commitments() {
-    const ym = today().slice(0, 7), end = monthEndOf(ym);
+    const ym = today().slice(0, 7), monthEnd = monthEndOf(ym);
+    const payday = nextPayday();
+    const end = payday ? addDays(payday.date, -1) : monthEnd;
     const items = [];
     for (const p of db.plans) if (p.dir === 'out') p.items.forEach((it, i) => {
       if (!it.paid && it.due <= end) items.push({ icon: '📅', t: `${p.title} — قسط ${i + 1}`, amt: it.amount, when: it.due, act: 'openPlan', id: p.id });
@@ -346,32 +375,157 @@
         items.push({ icon: s.icon || '🔁', t: `${s.name} (اشتراك)`, amt: s.amount, when: d, act: 'openSub', id: s.id });
       }
     }
-    const bc = byCat(monthExp(ym));
-    for (const c of db.cats) if (c.target > 0) {
-      const r = r2(c.target - (bc.get(c.id) || 0));
-      if (r > 0) items.push({ icon: c.icon, t: `${c.name} (باقي من ${moneyTxt(c.target)})`, amt: r, when: null, act: 'openCat', id: c.id });
-    }
-    for (const g of db.goals) {
-      const gs = goalStats(g);
-      if (gs.monthLeft > 0) items.push({ icon: g.icon || '🎯', t: `تحويش: ${g.name}`, amt: gs.monthLeft, when: null, act: 'openGoal', id: g.id });
+    // البنود الشهرية والتحويش: لو المرتب جاي قبل آخر الشهر هيتدفعوا منه
+    if (!payday || payday.date > monthEnd) {
+      const bc = byCat(monthExp(ym));
+      for (const c of db.cats) if (c.target > 0) {
+        const r = r2(c.target - (bc.get(c.id) || 0));
+        if (r > 0) items.push({ icon: c.icon, t: `${c.name} (باقي من ${moneyTxt(c.target)})`, amt: r, when: null, act: 'openCat', id: c.id });
+      }
+      for (const g of db.goals) {
+        const gs = goalStats(g);
+        if (gs.monthLeft > 0) items.push({ icon: g.icon || '🎯', t: `تحويش: ${g.name}`, amt: gs.monthLeft, when: null, act: 'openGoal', id: g.id });
+      }
     }
     items.sort((a, b) => (a.when || '9999').localeCompare(b.when || '9999'));
-    return { items, total: r2(items.reduce((s, x) => s + x.amt, 0)), end };
+    return { items, total: r2(items.reduce((s, x) => s + x.amt, 0)), end, payday };
+  }
+
+  // ===================== مصروف اليوم =====================
+  // المصروف اليومي = أي حاجة غير الأقساط والاشتراكات والبنود الشهرية
+  const isDaily = (e) => !e.sub && !e.plan && e.cat !== 'inst' && e.cat !== 'subs' && !(db.cats.find((c) => c.id === e.cat)?.target > 0);
+  const dailySpent = (date) => sum(db.expenses.filter((e) => e.date === date && isDaily(e) && (!db.wallets.length || e.wallet)));
+  function dayPlan() {
+    const cm = commitments(), cash = cashTotal();
+    const days = Math.max(1, daysBetween(today(), cm.end) + 1);
+    const spent = dailySpent(today());
+    const allow = Math.max(0, Math.floor((cash - cm.total + spent) / days));
+    return { cm, cash, days, spent, allow, rest: r2(allow - spent), free: r2(cash - cm.total) };
+  }
+  function trackDay(dp) {
+    const t = today(), st = db.settings;
+    if (st.day?.date !== t) { if (st.day) st.prevDay = st.day; st.day = { date: t, allow: dp.allow }; save(); }
+    else if (st.day.allow !== dp.allow) { st.day.allow = dp.allow; save(); }
+  }
+  // اللي فضل من مصروف امبارح ولسه متحوّشش
+  function yesterdayLeft(dp) {
+    const p = db.settings.prevDay;
+    if (!p || p.date !== addDays(today(), -1) || db.settings.leftDone === p.date || !db.goals.some((g) => !goalStats(g).done)) return 0;
+    const left = Math.floor(Math.min(p.allow - dailySpent(p.date), dp.free));
+    return left >= 5 ? left : 0;
+  }
+  function heroHTML(wb, cash, saved) {
+    const dp = dayPlan();
+    trackDay(dp);
+    const over = dp.rest < 0 || dp.free < 0;
+    const pct = over ? 100 : dp.allow > 0 ? Math.max(0, Math.min(100, (dp.rest / dp.allow) * 100)) : 0;
+    const cls = over ? 'over' : dp.rest < dp.allow * 0.25 ? 'low' : '';
+    const until = dp.cm.payday ? `لحد المرتب يوم ${fDate(dp.cm.payday.date)}` : 'لحد آخر الشهر';
+    const note = dp.free < 0 ? `التزاماتك أكتر من اللي معاك بـ <b>${moneyTxt(dp.free)}</b>`
+      : dp.rest < 0 ? 'عدّيت مصروف النهارده — الأيام الجاية هتقل شوية'
+      : `${until} (${dp.days} ${dp.days <= 10 && dp.days > 2 ? 'أيام' : 'يوم'})`;
+    return `<section class="hero day">
+      <div class="hero-label">مصروف النهارده</div>
+      <div class="ring ${cls}" style="--p:${pct.toFixed(1)}"><div class="ring-in">
+        <small>${dp.rest < 0 ? 'عدّيت بـ' : 'فاضلك'}</small><b><bdi>${nf.format(Math.abs(dp.rest))}</bdi></b><small>من ${nf.format(dp.allow)} ج.م</small>
+      </div></div>
+      <div class="hero-note">${note}</div>
+      <div class="hero-cash">معايا <b>${cash < 0 ? '<small>بالسالب </small>' : ''}${money(cash)}</b></div>
+      <div class="wallet-chips">${db.wallets.map((w) =>
+        `<button data-act="openWallet" data-id="${w.id}">${esc(w.icon)} ${esc(w.name)} <b><bdi>${nf.format(wb.get(w.id))}</bdi></b></button>`).join('')}
+        ${saved > 0 ? `<button data-act="tab" data-tab="goals">🎯 محوّش <b><bdi>${nf.format(saved)}</bdi></b></button>` : ''}
+        <button data-act="newWallet" aria-label="محفظة جديدة">＋</button></div>
+      <button class="hero-line" data-act="showCommit">محجوز للالتزامات <b>${moneyTxt(dp.cm.total)}</b> ‹</button>
+    </section>`;
+  }
+
+  // ===================== الزراير السريعة =====================
+  function quickRow() {
+    const last = ui.lastQuick && db.expenses.find((e) => e.id === ui.lastQuick);
+    return `<div class="fast">${db.quick.map((q) =>
+        `<button data-act="quickAdd" data-id="${q.id}"><span>${esc(q.icon)}</span>${esc(q.name)} <b><bdi>${nf.format(q.amount)}</bdi></b></button>`).join('')}
+      <button class="edit" data-act="manageQuick">${db.quick.length ? '✎' : '⚡ ضيف زرار سريع'}</button></div>
+      ${last ? `<div class="undo">اتسجل ${esc(last.note)} ${moneyTxt(last.amount)} ✓ <button class="link" data-act="undoQuick">تراجع</button></div>` : ''}`;
+  }
+  function quickSheet() {
+    const cm = catMap(), seen = new Set(db.quick.map((q) => `${q.cat}|${q.amount}|${q.name}`)), recent = [];
+    for (const e of [...db.expenses].sort((a, b) => (b.created || 0) - (a.created || 0))) {
+      if (!isDaily(e) || recent.length >= 5) continue;
+      const name = e.note || cm.get(e.cat)?.name || 'مصروف', key = `${e.cat}|${e.amount}|${name}`;
+      if (!seen.has(key)) { seen.add(key); recent.push({ e, name }); }
+    }
+    const cats = db.cats.filter((c) => !['inst', 'subs'].includes(c.id) && !(c.target > 0));
+    return `<h2>⚡ الزراير السريعة</h2>
+      <p class="hint" style="margin-top:-6px">دوسة واحدة من الرئيسية تسجل المصروف.</p>
+      ${db.quick.length ? `<div class="card" style="padding-block:2px"><div class="rows">${db.quick.map((q) => `<div class="row"><div class="emoji">${esc(q.icon)}</div>
+        <div class="grow"><div class="t">${esc(q.name)}</div></div><div class="end">${money(q.amount)}</div>
+        <button class="del-btn" data-act="delQuick" data-id="${q.id}" aria-label="حذف">🗑</button></div>`).join('')}</div></div>` : ''}
+      ${recent.length ? `<h3>من آخر مصاريفك</h3><div class="chips">${recent.map(({ e, name }) =>
+        `<button class="chip-btn" data-act="quickFrom" data-id="${e.id}">➕ ${esc(cm.get(e.cat)?.icon || '🧾')} ${esc(name)} ${nf.format(e.amount)}</button>`).join('')}</div>` : ''}
+      <form data-form="quick" autocomplete="off">
+        <h3>زرار جديد</h3>
+        <div class="two"><label class="field"><span>اسمه</span><input name="name" required placeholder="مواصلات، قهوة…"></label>
+          <label class="field"><span>المبلغ</span><input name="amount" inputmode="decimal" required placeholder="0"></label></div>
+        <div class="chips">${cats.map((c, i) => `<label><input type="radio" name="cat" value="${esc(c.id)}" ${i === 0 ? 'checked' : ''}><span>${esc(c.icon)} ${esc(c.name)}</span></label>`).join('')}</div>
+        <button class="btn primary block">ضيف الزرار</button>
+      </form>`;
+  }
+  function addQuick(name, amount, cat) {
+    db.quick.push({ id: uid(), name, amount: r2(amount), cat, icon: catMap().get(cat)?.icon || '🧾' });
+    save(); render(); refreshSheet(quickSheet()); toast('الزرار اتضاف ✓');
+  }
+
+  // ===================== حوّش الأول =====================
+  function payRows() {
+    const goals = db.goals.map((g) => ({ g, amt: Math.ceil(goalStats(g).monthLeft) })).filter((x) => x.amt > 0);
+    const bc = byCat(monthExp(today().slice(0, 7)));
+    const cats = db.cats.filter((c) => c.target > 0).map((c) => ({ c, amt: r2(c.target - (bc.get(c.id) || 0)) })).filter((x) => x.amt > 0);
+    return { goals, cats };
+  }
+  function payPending() {
+    const p = db.settings.payFirst;
+    if (!p || daysBetween(p.date, today()) > 10) return null;
+    const r = payRows();
+    return r.goals.length || r.cats.length ? p : null;
+  }
+  function payFirstSheet() {
+    const p = db.settings.payFirst, { goals, cats } = payRows();
+    const line = (kind, id, icon, label, amt, on) => `<div class="pay-row">
+      <label><input type="checkbox" name="on_${kind}_${esc(id)}" ${on ? 'checked' : ''}><span>${esc(icon)} ${label}</span></label>
+      <input name="amt_${kind}_${esc(id)}" inputmode="decimal" value="${amt}"></div>`;
+    return `<form data-form="payfirst" autocomplete="off">
+      <h2>💼 حوّش الأول</h2>
+      <p class="hint" style="margin-top:-6px">${esc(p.name)} نزل ${moneyTxt(p.amount)}. شيل دول على جنب قبل ما تصرف.</p>
+      ${goals.length ? `<h3>التحويش</h3>${goals.map((x) => line('g', x.g.id, x.g.icon || '🎯', esc(x.g.name), x.amt, true)).join('')}` : ''}
+      ${cats.length ? `<h3>بنود الشهر</h3><p class="hint">علّم على اللي دفعته فعلًا بس.</p>${cats.map((x) => line('c', x.c.id, x.c.icon, esc(x.c.name), x.amt, false)).join('')}` : ''}
+      ${walletField(p.wallet || undefined, { label: 'من', none: false })}
+      <div class="preview" id="payPreview"></div>
+      <button class="btn primary block">وزّعهم ✓</button>
+      <button type="button" class="btn block" style="margin-top:10px" data-act="skipPay">مش دلوقتي</button>
+    </form>`;
+  }
+  const checkedPay = (f) => [...f.querySelectorAll('.pay-row')].map((row) => {
+    const box = row.querySelector('input[type="checkbox"]'), [, kind, ...id] = box.name.split('_');
+    return { on: box.checked, kind, id: id.join('_'), amt: parseAmount(row.querySelector('input[inputmode]').value) };
+  }).filter((x) => x.on && x.amt > 0);
+  function updatePayPreview(f) {
+    const total = r2(checkedPay(f).reduce((a, x) => a + x.amt, 0)), left = r2(cashTotal() - total);
+    $('#payPreview').innerHTML = `هتوزّع <b>${moneyTxt(total)}</b> · هيفضل معاك <b>${left < 0 ? '−' : ''}${moneyTxt(left)}</b>`;
   }
 
   function commitSheet() {
     const cm = commitments(), cash = cashTotal(), left = r2(cash - cm.total);
-    return `<h2>التزامات باقية لآخر الشهر</h2>
-      <p class="hint" style="margin-top:-6px">اللي لسه هيطلع من فلوسك لحد ${fDate(cm.end)}. «تقدر تصرف» = اللي معاك ناقص دول.</p>
+    return `<h2>محجوز لحد ${cm.payday ? 'المرتب' : 'آخر الشهر'}</h2>
+      <p class="hint" style="margin-top:-6px">اللي لسه هيطلع من فلوسك لحد ${fDate(cm.end)}. مصروف اليوم بيتحسب من اللي بيفضل بعدهم.</p>
       ${cm.items.length ? `<div class="card" style="padding-block:2px"><div class="rows">${cm.items.map((x) => `
         <button class="row" data-act="${x.act}" data-id="${x.id}"><div class="emoji">${esc(x.icon)}</div>
           <div class="grow"><div class="t">${esc(x.t)}</div><div class="s">${x.when ? fDate(x.when) + ' · ' + whenLabel(x.when) : 'خلال الشهر'}</div></div>
           <div class="end neg">${money(x.amt)}</div></button>`).join('')}
         <div class="row total"><div class="grow"><div class="t">المجموع</div></div><div class="end neg">${money(cm.total)}</div></div>
-      </div></div>` : '<p class="muted">مفيش التزامات باقية الشهر ده 🎉</p>'}
+      </div></div>` : '<p class="muted">مفيش التزامات قريبة 🎉</p>'}
       <div class="stats">
         <div class="stat"><div class="k">معايا</div><div class="v">${money(cash, cash < 0 ? '−' : '')}</div></div>
-        <div class="stat"><div class="k">تقدر تصرف</div><div class="v ${left < 0 ? 'neg' : 'pos'}">${money(left, left < 0 ? '−' : '')}</div></div>
+        <div class="stat"><div class="k">فاضل بعدهم</div><div class="v ${left < 0 ? 'neg' : 'pos'}">${money(left, left < 0 ? '−' : '')}</div></div>
       </div>`;
   }
 
@@ -413,24 +567,7 @@
     const hasW = db.wallets.length > 0;
     const wb = walletBalances(), cash = cashTotal(wb), saved = savedTotal();
     if (hasW) {
-      const cm = commitments();
-      const left = r2(cash - cm.total);
-      const daysLeft = daysBetween(today(), cm.end) + 1;
-      html += `<section class="hero">
-        <div class="hero-label">معايا دلوقتي</div>
-        <div class="hero-amt">${cash < 0 ? '<small>بالسالب </small>' : ''}${money(cash)}</div>
-        <div class="wallet-chips">${db.wallets.map((w) =>
-          `<button data-act="openWallet" data-id="${w.id}">${esc(w.icon)} ${esc(w.name)} <b><bdi>${nf.format(wb.get(w.id))}</bdi></b></button>`).join('')}
-          ${saved > 0 ? `<button data-act="tab" data-tab="goals">🎯 محوّش <b><bdi>${nf.format(saved)}</bdi></b></button>` : ''}
-          <button data-act="newWallet" aria-label="محفظة جديدة">＋</button></div>
-        <div class="hero-split">
-          <button data-act="showCommit"><div class="k"><span class="dot neg"></span>التزامات الشهر ‹</div><div class="v">${money(cm.total)}</div></button>
-          <div><div class="k"><span class="dot pos"></span>تقدر تصرف</div><div class="v">${left < 0 ? '<small>ناقصك </small>' : ''}${money(left)}</div></div>
-        </div>
-        <div class="hero-note">${left > 0
-          ? `يعني حوالي <b><bdi>${nf.format(Math.floor(left / daysLeft))}</bdi> ج.م في اليوم</b> لحد آخر الشهر (${daysLeft} ${daysLeft <= 10 ? 'أيام' : 'يوم'})`
-          : 'التزاماتك أكتر من اللي معاك — خلّي بالك من المصاريف'}</div>
-      </section>`;
+      html += heroHTML(wb, cash, saved);
     } else {
       html += `<section class="hero">
         <div class="hero-label">معايا كام؟</div>
@@ -438,6 +575,12 @@
         <button class="btn block" style="background:#fff;color:#0f766e" data-act="newWallet">💵 سجّل اللي معايا</button>
       </section>`;
     }
+    html += quickRow();
+    const pay = payPending();
+    if (pay) html += `<button class="banner sum" data-act="payFirst"><div class="bi">💼</div><div><b>${esc(pay.name)} نزل — حوّش الأول</b>وزّع التحويش قبل ما تصرف.</div><span class="chev">‹</span></button>`;
+    const yl = hasW ? yesterdayLeft(dayPlan()) : 0;
+    if (yl) html += `<div class="banner sum"><div class="bi">🐷</div><div><b>امبارح فضل منك ${moneyTxt(yl)}</b>تحوّشهم؟</div>
+      <button class="mini-btn" data-act="saveLeft" data-v="${yl}">حوّش</button><button class="x" data-act="skipLeft" aria-label="لأ">✕</button></div>`;
     html += `<div class="quick q4">
       <button data-act="addExpense"><span class="qi">🧾</span>مصروف</button>
       <button data-act="addIncome"><span class="qi">💰</span>دخل</button>
@@ -1013,11 +1156,17 @@
   const INC_ICONS = ['💼', '💰', '🏦', '🏠', '💻', '🧾'];
   const isInc = (s) => s.dir === 'in';
   const subFreq = (s) => SUB_FREQS[s.freq] || SUB_FREQS.m1;
-  const subDate = (s, k) => subFreq(s).at(s.start, k);
+  const subDate = (s, k) => (s.freq === 'w1' ? subFreq(s).at(s.start, k) : withDay(subFreq(s).at(s.start, k), s.day));
   const subNext = (s) => subDate(s, s.posted || 0);
   const subHist = (s) => (isInc(s) ? db.moves.filter((m) => m.type === 'income' && m.sub === s.id) : db.expenses.filter((e) => e.sub === s.id))
     .sort((a, b) => b.date.localeCompare(a.date));
 
+  // المرتب لما ينزل: نفتكره عشان نعرض «حوّش الأول»
+  function notePay(name, amount, date, wallet) {
+    const p = db.settings.payFirst;
+    if (daysBetween(date, today()) > 10) return;
+    if (!p || date > p.date || (date === p.date && amount > p.amount)) db.settings.payFirst = { name, amount, date, wallet };
+  }
   // أي مرتب أو اشتراك جه ميعاده بيتسجل لوحده
   function postDueSubs() {
     const t = today();
@@ -1031,6 +1180,7 @@
         if (isInc(s)) {
           db.moves.push({ id: uid(), type: 'income', wallet: wallet || mainWallet(), amount: s.amount, date: d, note: s.name, sub: s.id, created: Date.now() });
           posted.push(`💰 ${s.name}`);
+          notePay(s.name, s.amount, d, wallet || mainWallet());
         } else {
           const cat = db.cats.some((c) => c.id === s.cat) ? s.cat : db.cats.some((c) => c.id === 'subs') ? 'subs' : 'other';
           db.expenses.push({ id: uid(), amount: s.amount, cat, date: d, note: s.name, wallet, sub: s.id, created: Date.now() });
@@ -1572,6 +1722,27 @@
       render();
     },
     closeSheet: () => closeSheet(),
+    manageQuick: () => openSheet(quickSheet(), { type: 'quick' }),
+    quickAdd: (d) => {
+      const q = db.quick.find((x) => x.id === d.id); if (!q) return;
+      const e = { id: uid(), amount: q.amount, cat: db.cats.some((c) => c.id === q.cat) ? q.cat : 'other', date: today(), note: q.name, wallet: mainWallet(), created: Date.now() };
+      db.expenses.push(e); ui.lastQuick = e.id; save(); render();
+      if (navigator.vibrate && navigator.userActivation?.isActive) navigator.vibrate(30);
+      clearTimeout(ui.undoT); ui.undoT = setTimeout(() => { ui.lastQuick = null; if (ui.tab === 'home') render(); }, 8000);
+    },
+    undoQuick: () => { db.expenses = db.expenses.filter((e) => e.id !== ui.lastQuick); ui.lastQuick = null; save(); render(); toast('اتلغى'); },
+    quickFrom: (d) => { const e = db.expenses.find((x) => x.id === d.id); if (e) addQuick(e.note || catMap().get(e.cat)?.name || 'مصروف', e.amount, e.cat); },
+    delQuick: (d) => { db.quick = db.quick.filter((q) => q.id !== d.id); save(); render(); refreshSheet(quickSheet()); },
+    payFirst: () => { openSheet(payFirstSheet()); updatePayPreview($('form[data-form="payfirst"]')); },
+    skipPay: () => { delete db.settings.payFirst; save(); closeSheet(); render(); },
+    saveLeft: (d) => {
+      const open = db.goals.filter((g) => !goalStats(g).done);
+      openSheet(saveForm(open.length === 1 ? open[0].id : '', 1));
+      const f = $('form[data-form="save"]');
+      f.amount.value = d.v;
+      f.insertAdjacentHTML('afterbegin', `<input type="hidden" name="left" value="${db.settings.prevDay.date}">`);
+    },
+    skipLeft: () => { db.settings.leftDone = db.settings.prevDay?.date; save(); render(); },
     openSummary: (d) => {
       openSheet(summarySheet(d.ym), { type: 'summary' });
       if (db.settings.seenSummary !== d.ym) { db.settings.seenSummary = d.ym; save(); render(); }
@@ -1757,9 +1928,10 @@
     },
     delWallet: (d) => {
       const w = db.wallets.find((x) => x.id === d.id); if (!w) return;
-      if (!confirm(`تمسح محفظة «${w.name}»؟\nرصيدها هيختفي من «معايا»، بس المصاريف والديون نفسها هتفضل متسجلة.`)) return;
+      if (!confirm(`تمسح محفظة «${w.name}»؟\nرصيدها هيختفي من «معايا»، بس المصاريف والديون والدخل والتحويش هيفضلوا متسجلين.`)) return;
       db.wallets = db.wallets.filter((x) => x.id !== d.id);
-      db.moves = db.moves.filter((m) => !(m.type !== 'transfer' && m.wallet === d.id));
+      db.moves = db.moves.filter((m) => !(m.type === 'adjust' && m.wallet === d.id));
+      for (const m of db.moves) if ((m.type === 'income' || m.type === 'save') && m.wallet === d.id) m.wallet = null;
       save(); closeSheet(); render(); toast('اتمسحت');
     },
     delMove: (d) => {
@@ -1904,7 +2076,8 @@
       const freq = fd.get('freq'), dir = fd.get('dir');
       const next = planNextDue(freq, fd.get('day'), fd.get('first'));
       const items = Array.from({ length: count }, (_, i) => {
-        const due = FREQS[freq].step(next, i - already);
+        let due = FREQS[freq].step(next, i - already);
+        if (freq !== 'w1') due = withDay(due, Math.max(1, Math.min(31, parseInt(digits(fd.get('day') || ''), 10) || 0)));
         return { due, amount: r2(amount), paid: i < already ? due : null };
       });
       const start = items[0].due;
@@ -1990,6 +2163,7 @@
       const gid = fd.get('goal'), dir = Number(fd.get('dir')) || 1;
       if (!db.goals.some((g) => g.id === gid)) return toast('اختار الهدف', true);
       if (dir < 0 && amount > savedFor(gid)) return toast(`محوّش فيه ${moneyTxt(savedFor(gid))} بس`, true);
+      if (fd.get('left')) db.settings.leftDone = fd.get('left');
       db.moves.push({ id: uid(), type: 'save', goal: gid, wallet: fd.get('wallet') || null, amount: r2(dir * amount), date: fd.get('date') || today(), note: '', created: Date.now() });
       save(); render();
       openSheet(goalSheet(gid), { type: 'goal', id: gid });
@@ -2022,6 +2196,23 @@
       db.wallets.push({ id: uid(), name, icon: fd.get('icon') || '💵', opening: r2(opening), created: today() });
       save(); render(); closeSheet(); toast('اتسجل ✓ — من دلوقتي كل حاجة هتتحسب منه');
     },
+    quick(f, fd) {
+      const name = (fd.get('name') || '').trim(), amount = parseAmount(fd.get('amount'));
+      if (!name) return toast('اكتب الاسم', true);
+      if (!(amount > 0)) return toast('اكتب مبلغ صحيح', true);
+      addQuick(name, amount, fd.get('cat') || 'other');
+    },
+    payfirst(f, fd) {
+      const list = checkedPay(f);
+      if (!list.length) return toast('علّم على حاجة واحدة على الأقل', true);
+      const wallet = fd.get('wallet') || mainWallet();
+      for (const x of list) {
+        if (x.kind === 'g') db.moves.push({ id: uid(), type: 'save', goal: x.id, wallet, amount: r2(x.amt), date: today(), note: '', created: Date.now() });
+        else db.expenses.push({ id: uid(), amount: r2(x.amt), cat: x.id, date: today(), note: '', wallet, created: Date.now() });
+      }
+      delete db.settings.payFirst;
+      save(); closeSheet(); render(); toast('اتوزّعوا ✓ 💪');
+    },
     income(f, fd) {
       const amount = parseAmount(fd.get('amount'));
       if (!(amount > 0)) return toast('اكتب مبلغ صحيح', true);
@@ -2035,6 +2226,7 @@
         return;
       }
       db.moves.push({ id: uid(), type: 'income', wallet, amount: r2(amount), date, note, created: Date.now() });
+      if (note.includes('مرتب')) notePay(note, r2(amount), date, wallet);
       save(); render(); finishForm(); toast('اتسجل ✓');
     },
     transfer(f, fd) {
@@ -2076,6 +2268,8 @@
     const f = e.target.closest('form[data-form]');
     if (!f) return;
     e.preventDefault();
+    const badDate = [...f.querySelectorAll('.dparts:not([hidden])')].some((p) => !readDateParts(p.closest('.datef')));
+    if (badDate) return toast('التاريخ مش صح — راجع اليوم والشهر', true);
     FORMS[f.dataset.form]?.(f, new FormData(f));
   });
   document.addEventListener('input', (e) => {
@@ -2092,6 +2286,8 @@
     if (gf) updateGoalPreview(gf);
     const sf = e.target.closest('form[data-form="sub"]');
     if (sf) updateSubForm(sf);
+    const yf = e.target.closest('form[data-form="payfirst"]');
+    if (yf) updatePayPreview(yf);
   });
   document.addEventListener('change', (e) => {
     const pf = e.target.closest('form[data-form="plan"]');
