@@ -734,3 +734,9 @@ html.calm .jar.drop .drop-coin { display: none; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 .row .del-btn[data-act="stopMonthly"] { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; background: color-mix(in srgb, var(--danger) 16%, transparent); }
+
+/* 2.0: تقسيط الدين */
+.quick-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.quick-picks .mini-btn.best { background: var(--pos-soft); font-weight: 800; }
+.pay-card { margin-bottom: 12px; }
+.pay-card .t { margin-bottom: 4px; }

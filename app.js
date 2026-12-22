@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.9.2';
+  const APP_VERSION = '2.0';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -304,6 +304,139 @@
     for (const p of db.people) { const b = bal.get(p.id) || 0; if (b > 0) mine += b; else owe -= b; }
     return { mine: r2(mine), owe: r2(owe) };
   }
+  // ===== تقسيط الدين: الدين بيفضل متسجل كله، والمطلوب كل فترة هو الدفعة بس =====
+  // p.pay = { amount, freq, day, start, since }. أي سداد بعد since (حتى لو زيادة) بيغطي الدفعات بالترتيب.
+  const PAY_FREQS = { m1: { label: 'كل شهر', perMonth: 1 }, w2: { label: 'كل أسبوعين', perMonth: 26 / 12, days: 14 }, w1: { label: 'كل أسبوع', perMonth: 52 / 12, days: 7 } };
+  const payDate = (pay, k) => (pay.freq === 'm1' ? withDay(addMonths(pay.start, k), pay.day) : addDays(pay.start, k * PAY_FREQS[pay.freq].days));
+  const paidOnPlan = (p) => sum(db.tx.filter((t) => t.pid === p.id && t.kind === 'payback' && !t.fix && (t.created || 0) >= p.pay.since));
+
+  function debtPlan(p, bal = balances().get(p.id) || 0, extra = 0) {
+    if (!p.pay || bal >= 0) return null;
+    const owe = r2(-bal), a = p.pay.amount, paid = r2(paidOnPlan(p) + extra);
+    const k = Math.floor((paid + 0.001) / a);
+    const amt = r2(Math.min(owe, a * (k + 1) - paid));
+    const left = 1 + Math.max(0, Math.ceil((owe - amt) / a - 1e-9));
+    return { owe, amt, left, k, due: payDate(p.pay, k), end: payDate(p.pay, k + left - 1) };
+  }
+  // الدفعات المطلوبة لحد تاريخ معين (المتأخر منها داخل)
+  function debtDue(p, to, bal) {
+    const pl = debtPlan(p, bal);
+    const out = [];
+    if (!pl) return out;
+    let rest = pl.owe;
+    for (let i = 0; i < 60 && rest > 0; i++) {
+      const date = payDate(p.pay, pl.k + i);
+      if (date > to) break;
+      const amt = r2(Math.min(rest, i ? p.pay.amount : pl.amt));
+      out.push({ date, amt });
+      rest = r2(rest - amt);
+    }
+    return out;
+  }
+
+  // المرتب اللي بنحسب منه النسبة: الدخل الثابت، ولو مفيش يبقى دخل الشهر اللي فات
+  function monthlySalary() {
+    const fixed = sum(db.subs.filter((s) => s.active !== false && isInc(s)), (s) => subFreq(s).perMonth(s.amount));
+    if (fixed > 0) return r2(fixed);
+    const ym = today().slice(0, 7);
+    const inc = (m) => sum(db.moves.filter((x) => x.type === 'income' && x.date.startsWith(m)));
+    return r2(inc(shiftMonth(ym, -1)) || inc(ym));
+  }
+
+  function payForm(pid) {
+    const p = db.people.find((x) => x.id === pid);
+    const owe = r2(-(balances().get(pid) || 0));
+    const pay = p.pay || {};
+    const salarySub = db.subs.find((s) => s.active !== false && isInc(s) && s.freq !== 'w1');
+    const day = pay.day || salarySub?.day || 1;
+    const first = day <= Number(today().slice(8)) ? 'next' : 'this';
+    const sal = monthlySalary();
+    return `<form data-form="pay" autocomplete="off">
+      <h2>📅 قسّط دين ${esc(p.name)}</h2>
+      <p class="hint" style="margin-top:-6px">عليك ${moneyTxt(owe)}. حدّد هتدفع كام كل مرة. ولو معاك زيادة، ادفع أكتر في أي وقت والدين يخلص أسرع.</p>
+      <input type="hidden" name="pid" value="${pid}">
+      <label class="field"><span>مرتبك في الشهر (عشان أقترح عليك)</span><input name="salary" inputmode="decimal" placeholder="0" value="${sal || ''}"></label>
+      <div id="paySuggest"></div>
+      <label class="field amount"><span>هتدفع كام كل مرة؟</span><input name="amount" inputmode="decimal" placeholder="0" required value="${pay.amount || ''}"></label>
+      <div class="chips kinds">${Object.entries(PAY_FREQS).map(([k, v]) =>
+        `<label><input type="radio" name="freq" value="${k}" ${(pay.freq || 'm1') === k ? 'checked' : ''}><span>${v.label}</span></label>`).join('')}</div>
+      <div id="payDayWrap">${dayField(day, first)}</div>
+      <div class="preview" id="payPreview"></div>
+      <button class="btn primary block">حفظ</button>
+      ${p.pay ? `<button type="button" class="btn danger block" style="margin-top:10px" data-act="stopPay" data-id="${pid}">إلغاء التقسيط</button>` : ''}
+    </form>`;
+  }
+
+  function payFormPlan(f) {
+    const freq = f.freq.value;
+    const day = Math.max(1, Math.min(31, parseInt(digits(f.day.value || ''), 10) || 1));
+    const start = freq === 'm1' ? firstDate(day, f.first.value) : addDays(today(), PAY_FREQS[freq].days);
+    return { amount: r2(parseAmount(f.amount.value) || 0), freq, day: freq === 'm1' ? day : 0, start };
+  }
+
+  function updatePayForm(f) {
+    const p = db.people.find((x) => x.id === f.pid.value);
+    const owe = r2(-(balances().get(p.id) || 0));
+    const sal = parseAmount(f.salary.value) || 0;
+    const per = PAY_FREQS[f.freq.value].perMonth;
+    $('#payDayWrap').hidden = f.freq.value !== 'm1';
+
+    // اللي محجوز أصلًا كل شهر، عشان الاقتراح ميبقاش أكبر من طاقتك
+    const fixedOut = sum(db.subs.filter((s) => s.active !== false && !isInc(s)), (s) => subFreq(s).perMonth(s.amount))
+      + sum(db.cats, (c) => c.target || 0)
+      + sum(db.plans.filter((x) => x.dir === 'out'), (x) => { const s = planStats(x); return s.next ? s.next.amount : 0; })
+      + sum(db.people.filter((x) => x.id !== p.id && x.pay), (x) => (debtPlan(x) ? x.pay.amount * PAY_FREQS[x.pay.freq].perMonth : 0));
+    const room = sal - fixedOut;
+    const best = room >= sal * 0.3 ? 15 : room >= sal * 0.1 ? 10 : 5;
+    $('#paySuggest').innerHTML = !(sal > 0) ? '' : `<div class="field"><span>اقتراحي من المرتب</span><div class="quick-picks">${[5, 10, 15, 20].map((pc) => {
+      const v = Math.min(owe, Math.max(10, Math.round((sal * pc) / 100 / per / 10) * 10));
+      return `<button type="button" class="mini-btn${pc === best ? ' best' : ''}" data-act="payPick" data-v="${v}">${pc === best ? '⭐ ' : ''}${pc}% = ${nf.format(v)}</button>`;
+    }).join('')}</div></div>`;
+
+    const pay = payFormPlan(f);
+    if (!(pay.amount > 0)) { $('#payPreview').innerHTML = 'دوس على نسبة، أو اكتب المبلغ اللي يريحك.'; return; }
+    const count = Math.ceil(owe / pay.amount - 1e-9);
+    const monthly = pay.amount * per;
+    let html = `<b>${nf.format(count)}</b> ${count <= 10 && count > 2 ? 'دفعات' : 'دفعة'} · أول دفعة <b>${fDate(pay.start)}</b> · تخلص <b>${fDate(payDate(pay, count - 1))}</b>`;
+    if (sal > 0) {
+      html += `<br>يعني <b>${Math.round((monthly / sal) * 100)}%</b> من المرتب`;
+      if (monthly > room) html += ` — <span class="danger-t">كتير: بعد التزاماتك فاضل ${moneyTxt(Math.max(0, room))} بس</span>`;
+      else if (monthly > sal * 0.3) html += ` — <span class="danger-t">مبلغ كبير، اتأكد إنه مش هيزنقك</span>`;
+    }
+    $('#payPreview').innerHTML = html;
+  }
+
+  // كارت التقسيط في صفحة الشخص
+  function payCard(p, b) {
+    const pl = debtPlan(p, b);
+    if (!pl) return `<button class="btn block" style="margin-bottom:12px" data-act="paySetup" data-id="${p.id}">📅 قسّط الدين على دفعات</button>`;
+    const late = pl.due < today();
+    return `<div class="card pay-card">
+      <div class="t">📅 متقسّط: <b>${moneyTxt(p.pay.amount)}</b> ${PAY_FREQS[p.pay.freq].label}</div>
+      <div class="s ${late ? 'danger-t' : 'muted'}">${late ? 'متأخرة: ' : 'الجاية: '}<b>${moneyTxt(pl.amt)}</b> يوم ${fDate(pl.due)}</div>
+      <div class="s muted">فاضل ${nf.format(pl.left)} ${pl.left <= 10 && pl.left > 2 ? 'دفعات' : 'دفعة'} — تخلص ${fDate(pl.end)}</div>
+      <div class="btn-row" style="margin:10px 0 0">
+        <button class="btn" data-act="payDebt" data-id="${p.id}">✓ ادفع الدفعة</button>
+        <button class="btn" data-act="paySetup" data-id="${p.id}">✏️ غيّر</button>
+      </div></div>`;
+  }
+
+  // وإنت بتسدد: لو دفعت المبلغ ده، هيحصل إيه في التقسيط وفي مصروفك
+  function payEffect(p, amt, balBefore, balAfter, fromWallet) {
+    if (!p?.pay || balBefore >= 0) return '';
+    if (balAfter >= 0) return '<div class="eff"><span>📅 التقسيط</span><b>هيخلص خالص 🎉</b></div>';
+    const now = debtPlan(p, balBefore), next = debtPlan(p, balAfter, amt);
+    let html = `<div class="eff"><span>📅 الدفعة الجاية</span><b>${moneyTxt(next.amt)} يوم ${fDate(next.due)}</b></div>`;
+    if (next.end !== now.end) html += `<div class="eff"><span>🏁 تخلص</span><b>${fDate(now.end)} ← ${fDate(next.end)}</b></div>`;
+    if (fromWallet) {
+      const dp = dayPlan();
+      const held = sum(debtDue(p, dp.cm.end, balBefore), (x) => x.amt);
+      const after = Math.max(0, Math.floor((dp.cash - amt - (dp.cm.total - Math.min(amt, held)) + dp.spent) / dp.days));
+      if (after !== dp.allow) html += `<div class="eff"><span>🪙 مصروفك اليومي</span><b>${nf.format(dp.allow)} ← ${nf.format(after)}</b></div>`;
+    }
+    return html;
+  }
+
   const lastTxDate = (pid) => db.tx.filter((t) => t.pid === pid).reduce((m, t) => (t.date > m ? t.date : m), '');
 
   const FREQS = {
@@ -492,6 +625,9 @@
         const d = subDate(s, k); if (d > end) break;
         items.push({ icon: s.icon || '🔁', t: `${s.name} (اشتراك)`, amt: s.amount, when: d, act: 'openSub', id: s.id });
       }
+    }
+    for (const p of db.people) for (const x of debtDue(p, end)) {
+      items.push({ icon: '🤝', t: `دفعة دين — ${p.name}`, amt: x.amt, when: x.date, act: 'openPerson', id: p.id });
     }
     // البنود الشهرية والتحويش: لو المرتب جاي قبل آخر الشهر هيتدفعوا منه
     if (!payday || payday.date > monthEnd) {
@@ -751,6 +887,7 @@
       const d = subDate(s, s.posted || 0);
       if (d <= lim) ups.push({ s, d, kind: 'sub' });
     }
+    for (const p of db.people) { const pl = debtPlan(p); if (pl && pl.due <= lim) ups.push({ p, pl, d: pl.due, kind: 'debt' }); }
     ups.sort((a, b) => a.d.localeCompare(b.d));
     html += `<div class="card"><div class="card-title"><h3>مواعيد جاية (30 يوم)</h3><button class="link" data-act="tab" data-tab="plans">الكل</button></div>`;
     if (!ups.length) html += `<p class="muted" style="margin:0">مفيش أقساط ولا اشتراكات الفترة الجاية ✨</p>`;
@@ -763,6 +900,12 @@
           return `<button class="row" data-act="openSub" data-id="${x.s.id}"><div class="grow">
             <div class="t">${esc(x.s.icon || (inc ? '💼' : '🔁'))} ${esc(x.s.name)}</div><div class="s">${badge} ${inc ? 'هينزل لوحده' : 'هيتخصم لوحده'}</div></div>
             <div class="end ${inc ? 'pos' : 'neg'}">${money(x.s.amount)}</div></button>`;
+        }
+        if (x.kind === 'debt') {
+          return `<div class="row"><div class="grow" data-act="openPerson" data-id="${x.p.id}">
+            <div class="t">🤝 دفعة ${esc(x.p.name)}</div><div class="s">${badge} هتدفعها</div></div>
+            <div class="end"><div class="neg">${money(x.pl.amt)}</div>
+            <button class="mini-btn" data-act="payDebt" data-id="${x.p.id}">✓ دفعتها</button></div></div>`;
         }
         const { p, it, i } = x;
         return `<div class="row">
@@ -821,7 +964,7 @@
     return `<div class="rows">${list.map(({ p, b, last }) => `
       <button class="row" data-act="openPerson" data-id="${p.id}">
         <div class="avatar ${b > 0 ? 'pos' : b < 0 ? 'neg' : ''}">${esc([...p.name.trim()][0] || '؟')}</div>
-        <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${last ? 'آخر حركة ' + fDate(last) : 'مفيش حركات'}</div></div>
+        <div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.pay && b < 0 ? `📅 ${nf.format(p.pay.amount)} ${PAY_FREQS[p.pay.freq].label}` : last ? 'آخر حركة ' + fDate(last) : 'مفيش حركات'}</div></div>
         <div class="end">${b === 0 ? '<span class="badge">خالص</span>' : `<div class="${b > 0 ? 'pos' : 'neg'}">${money(b)}</div><small>${b > 0 ? 'ليك' : 'عليك'}</small>`}</div>
       </button>`).join('')}</div>`;
   }
@@ -830,18 +973,28 @@
   function netCard() {
     const d = debtTotals(), pl = planTotals();
     const hasW = db.wallets.length > 0, cash = cashTotal(), saved = savedTotal();
-    const worth = r2((hasW ? cash : 0) + saved + d.mine + pl.inRem - d.owe - pl.outRem);
+    const bal = balances(), monthEnd = monthEndOf(today().slice(0, 7));
+    let split = 0, dueNow = 0;
+    for (const p of db.people) {
+      const b = bal.get(p.id) || 0;
+      if (!debtPlan(p, b)) continue;
+      split = r2(split - b);
+      dueNow = r2(dueNow + sum(debtDue(p, monthEnd, b), (x) => x.amt));
+    }
+    const later = r2(split - dueNow);
+    const worth = r2((hasW ? cash : 0) + saved + d.mine + pl.inRem - (d.owe - later) - pl.outRem);
     const row = (label, amt, sign, cls, attrs = '') => `<${attrs ? 'button' : 'div'} class="row" ${attrs}><div class="grow"><div class="t">${label}</div></div><div class="end ${cls}">${money(amt, sign)}</div></${attrs ? 'button' : 'div'}>`;
     return `<div class="card"><div class="card-title"><h3>صافي موقفك</h3></div><div class="rows">
       ${hasW ? row('💵 معايا', cash, cash < 0 ? '−' : '', '') : ''}
       ${saved > 0 ? row('🎯 محوّش', saved, '+', 'pos', 'data-act="tab" data-tab="goals"') : ''}
       ${row('ديون ليّا عند الناس', d.mine, '+', 'pos', 'data-act="seg" data-name="debtFilter" data-v="mine"')}
       ${row('أقساط ليّا متبقية', pl.inRem, '+', 'pos', 'data-act="goPlans" data-dir="in"')}
-      ${row('ديون عليّا للناس', d.owe, '−', 'neg', 'data-act="seg" data-name="debtFilter" data-v="owe"')}
+      ${row('ديون عليّا للناس', r2(d.owe - split), '−', 'neg', 'data-act="seg" data-name="debtFilter" data-v="owe"')}
+      ${split > 0 ? row('📅 متقسّط — المطلوب الشهر ده', dueNow, '−', 'neg', 'data-act="seg" data-name="debtFilter" data-v="owe"') : ''}
       ${row('أقساط عليّا متبقية', pl.outRem, '−', 'neg', 'data-act="goPlans" data-dir="out"')}
-      <div class="row total"><div class="grow"><div class="t">${hasW ? 'الصافي لو لمّيت اللي ليك وسدّدت اللي عليك' : 'الصافي (ليّا − عليّا)'}</div></div>
+      <div class="row total"><div class="grow"><div class="t">${split > 0 ? 'الصافي بعد المطلوب منك دلوقتي' : hasW ? 'الصافي لو لمّيت اللي ليك وسدّدت اللي عليك' : 'الصافي (ليّا − عليّا)'}</div></div>
         <div class="end ${worth < 0 ? 'neg' : 'pos'}">${money(worth, worth < 0 ? '−' : '')}</div></div>
-    </div></div>`;
+    </div>${later > 0 ? `<p class="hint" style="margin:6px 0 0">وفيه ${moneyTxt(later)} متأجلين للشهور الجاية (مش محسوبين فوق).</p>` : ''}</div>`;
   }
 
   function viewDebts() {
@@ -880,6 +1033,7 @@
         <div class="v ${cls}">${money(b)}</div>
       </div>
       <div style="text-align:center;margin:-6px 0 12px"><button class="mini-btn" data-act="fixBalance" data-id="${pid}">🛠 الرقم مش مظبوط؟ ظبّطه</button></div>
+      ${b < 0 ? payCard(p, b) : ''}
       <div class="btn-row">${acts.map(([k, l, c]) => `<button class="btn ${c}" data-act="addTx" data-pid="${pid}" data-kind="${k}">${l}</button>`).join('')}</div>
       <h3>السجل</h3>
       ${rows.length ? `<div class="card" style="padding-block:2px"><div class="rows">${rows.map(({ t, run: r }) => {
@@ -907,7 +1061,7 @@
     payback: { q: 'الفلوس دي طلعت من محفظتك؟',       yes: 'أيوه، طلعت من', dir: -1 },
   };
 
-  function txForm({ pid = '', kind = 'lend', id = '' } = {}) {
+  function txForm({ pid = '', kind = 'lend', id = '', amt = '' } = {}) {
     const t = id ? db.tx.find((x) => x.id === id) : null;
     if (t) { pid = t.pid; kind = t.kind; }
     const p = pid && db.people.find((x) => x.id === pid);
@@ -920,7 +1074,7 @@
         <datalist id="peopleNames">${db.people.map((x) => `<option value="${esc(x.name)}">`).join('')}</datalist></label>`}
       <div class="chips kinds">${Object.entries(TX_KINDS).map(([k, v]) =>
         `<label><input type="radio" name="kind" value="${k}" ${k === kind ? 'checked' : ''}><span>${v.label}</span></label>`).join('')}</div>
-      <label class="field amount"><span>المبلغ</span><input name="amount" inputmode="decimal" placeholder="0" required value="${t ? t.amount : ''}" ${p && !t ? 'autofocus' : ''}></label>
+      <label class="field amount"><span>المبلغ</span><input name="amount" inputmode="decimal" placeholder="0" required value="${t ? t.amount : amt}" ${p && !t && !amt ? 'autofocus' : ''}></label>
       <div style="text-align:center;margin:-4px 0 10px"><button type="button" class="mini-btn" id="txFill" data-act="txFill" hidden></button></div>
       <div class="effect" id="txEffect"></div>
       <div class="two">
@@ -969,6 +1123,7 @@
         html += `<div class="eff"><span>${esc(walletName(sel.value))}</span><b>${fmtW(wbal)} ← ${fmtW(r2(wbal + mv.dir * amt))}</b></div>`;
       }
     }
+    if (!t && kind === 'payback' && amt > 0 && pid) html += payEffect(db.people.find((x) => x.id === pid), amt, pb, pAfter, !!sel?.value);
     $('#txEffect').innerHTML = html;
     const fill = $('#txFill');
     const canFill = (kind === 'repaid' && pb > 0) || (kind === 'payback' && pb < 0);
@@ -2114,6 +2269,21 @@
       openSheet(fixForm(d.id), { type: 'fix', id: d.id });
       updateFixForm($('form[data-form="fix"]'));
     },
+    paySetup: (d) => {
+      openSheet(payForm(d.id), { type: 'pay', id: d.id });
+      updatePayForm($('form[data-form="pay"]'));
+    },
+    payPick: (d) => { const f = $('form[data-form="pay"]'); f.amount.value = d.v; updatePayForm(f); },
+    payDebt: (d) => {
+      const p = db.people.find((x) => x.id === d.id), pl = p && debtPlan(p); if (!pl) return;
+      openSheet(txForm({ pid: p.id, kind: 'payback', amt: pl.amt }), { type: 'txFromPerson', id: p.id });
+      updateTxForm($('form[data-form="tx"]'), false);
+    },
+    stopPay: (d) => {
+      const p = db.people.find((x) => x.id === d.id);
+      if (!p || !confirm(`تلغي تقسيط دين ${p.name}؟\nالدين نفسه والدفعات اللي سجّلتها مش هيتمسحوا.`)) return;
+      delete p.pay; save(); render(); openSheet(personSheet(p.id), { type: 'person', id: p.id }); toast('التقسيط اتلغى ✓');
+    },
     newPerson: () => openSheet(personForm()),
     openPerson: (d) => openSheet(personSheet(d.id), { type: 'person', id: d.id }),
     editPerson: (d) => openSheet(personForm(d.id), { type: 'editPerson', id: d.id }),
@@ -2329,6 +2499,7 @@
       const data = { kind: fd.get('kind'), amount: r2(amount), date: fd.get('date') || today(), note: (fd.get('note') || '').trim(), wallet: fd.get('wallet') || null };
       const id = fd.get('id');
       const old = id && db.tx.find((x) => x.id === id);
+      if (data.kind === 'borrow' && !old && (balances().get(pid) || 0) >= 0) delete db.people.find((x) => x.id === pid).pay;
       if (old) Object.assign(old, data);
       else db.tx.push({ id: uid(), pid, ...data, created: Date.now() });
       save(); render();
@@ -2348,6 +2519,16 @@
       }
       openSheet(personSheet(pid), { type: 'person', id: pid });
       toast(delta === 0 ? 'الرقم مظبوط أصلًا 👌' : 'المبلغ اتظبط ✓');
+    },
+    pay(f, fd) {
+      const p = db.people.find((x) => x.id === fd.get('pid'));
+      const pay = payFormPlan(f);
+      if (!(pay.amount > 0)) return toast('اكتب هتدفع كام', true);
+      // تغيير المبلغ أو الميعاد بيبدأ جدول جديد على الباقي
+      p.pay = { ...pay, since: Date.now() };
+      save(); render();
+      openSheet(personSheet(p.id), { type: 'person', id: p.id });
+      toast('الدين اتقسّط ✓');
     },
     person(f, fd) {
       const name = (fd.get('name') || '').trim();
@@ -2589,6 +2770,8 @@
     if (tf) updateTxForm(tf, false);
     const xf = e.target.closest('form[data-form="fix"]');
     if (xf) updateFixForm(xf);
+    const qf = e.target.closest('form[data-form="pay"]');
+    if (qf) updatePayForm(qf);
     const gf = e.target.closest('form[data-form="goal"]');
     if (gf) updateGoalPreview(gf);
     const sf = e.target.closest('form[data-form="sub"]');
