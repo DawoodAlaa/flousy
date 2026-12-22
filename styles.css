@@ -684,3 +684,9 @@ main { padding-bottom: calc(182px + var(--safe-b)); }
 @keyframes fall { to { transform: translateY(105vh) rotate(620deg); } }
 @media (prefers-reduced-motion: reduce) { .jar.drop .drop-coin { display: none; } }
 .topbar { background: linear-gradient(180deg, var(--bg) 0%, var(--bg) 68%, transparent 100%); }
+
+/* ===== v1.8 — أقدر أشتريها؟ ===== */
+.hero-btn { display: inline-block; margin-top: 10px; padding: 9px 18px; border-radius: 99px; background: #fff; color: #0f766e; font-weight: 800; font-size: 14px; box-shadow: 0 4px 0 rgba(0, 0, 0, .25), 0 10px 16px -8px rgba(0, 0, 0, .45); }
+.hero-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 rgba(0, 0, 0, .25); }
+.choice .card.wide { grid-column: 1 / -1; padding: 14px 10px; }
+.verdict.warn { background: var(--warn-soft); }

@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.7.0';
+  const APP_VERSION = '1.8.0';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -430,6 +430,7 @@
         <small>${dp.rest < 0 ? 'عدّيت بـ' : 'فاضلك'}</small><b><bdi>${nf.format(Math.abs(dp.rest))}</bdi></b><small>من ${nf.format(dp.allow)} ج.م</small>
       </div></div>
       <div class="hero-note">${note}</div>
+      <button class="hero-btn" data-act="canBuy">🤔 أقدر أشتريها؟</button>
       <div class="hero-cash">معايا <b>${cash < 0 ? '<small>بالسالب </small>' : ''}${money(cash)}</b></div>
       <div class="wallet-chips">${db.wallets.map((w) =>
         `<button data-act="openWallet" data-id="${w.id}">${esc(w.icon)} ${esc(w.name)} <b><bdi>${nf.format(wb.get(w.id))}</bdi></b></button>`).join('')}
@@ -437,6 +438,50 @@
         <button data-act="newWallet" aria-label="محفظة جديدة">＋</button></div>
       <button class="hero-line" data-act="showCommit">محجوز للالتزامات <b>${moneyTxt(dp.cm.total)}</b> ‹</button>
     </section>`;
+  }
+
+  // ===================== أقدر أشتريها؟ =====================
+  function buySheet() {
+    if (!db.wallets.length) return `<h2>🤔 أقدر أشتريها؟</h2><p class="muted">سجّل الفلوس اللي معاك الأول عشان أقدر أحسبلك.</p>
+      <button class="btn primary block" data-act="newWallet">💵 سجّل اللي معايا</button>`;
+    return `<form data-form="buy" autocomplete="off">
+      <h2>🤔 أقدر أشتريها؟</h2>
+      <label class="field amount"><span>سعرها كام؟</span><input name="amount" inputmode="decimal" placeholder="0" autofocus></label>
+      <label class="field"><span>هي إيه؟ (اختياري)</span><input name="what" placeholder="جزمة، سماعة…"></label>
+      <div id="buyResult"></div>
+    </form>`;
+  }
+  function updateBuy(f) {
+    const price = parseAmount(f.amount.value), box = $('#buyResult');
+    if (!(price > 0)) { box.innerHTML = ''; return; }
+    const dp = dayPlan();
+    const until = dp.cm.payday ? `لحد المرتب يوم ${fDate(dp.cm.payday.date)}` : 'لحد آخر الشهر';
+    const free = dp.free, after = r2(free - price);
+    let cls = 'good', text;
+    if (price <= dp.rest && after >= 0) {
+      text = `✅ <b>أيوه</b>، من مصروف النهارده. هيفضلك <b>${moneyTxt(dp.rest - price)}</b> للنهارده.`;
+    } else if (after >= 0 && dp.days > 1) {
+      const was = Math.floor(free / (dp.days - 1)), now = Math.floor(after / (dp.days - 1));
+      const tight = now < was * 0.5;
+      cls = tight ? 'warn' : 'good';
+      text = `${tight ? '⚠️ <b>تقدر، بس هتتزنق</b>' : '👍 <b>تقدر</b>'}. مصروفك من بكرة هينزل من <b>${moneyTxt(was)}</b> لـ <b>${moneyTxt(now)}</b> في اليوم ${until}.`;
+    } else if (after >= 0) {
+      text = `👍 <b>تقدر</b>. هيفضلك <b>${moneyTxt(after)}</b> ${until}.`;
+    } else if (price <= dp.cash) {
+      cls = 'bad';
+      text = `✋ <b>الأحسن لأ</b>. معاك تمنها، بس هتاخد <b>${moneyTxt(Math.min(price, price - free))}</b> من فلوس الأقساط والالتزامات.`;
+    } else {
+      cls = 'bad';
+      text = `✋ <b>لأ</b>، معاكش تمنها. ناقصك <b>${moneyTxt(price - dp.cash)}</b>.`;
+    }
+    const goal = db.goals.map((g) => ({ g, st: goalStats(g) })).find((x) => !x.st.done && x.st.perDay > 0);
+    const n = goal ? Math.ceil(price / goal.st.perDay) : 0;
+    box.innerHTML = `<div class="verdict ${cls}">${text}</div>
+      ${goal ? `<div class="preview">سعرها = تحويش <b>${n} ${n <= 10 && n > 2 ? 'أيام' : 'يوم'}</b> في ${esc(goal.g.icon || '🎯')} ${esc(goal.g.name)}</div>` : ''}
+      <div class="btn-row">
+        ${price <= dp.cash ? '<button type="button" class="btn" data-act="buyRecord">🧾 اشتريتها</button>' : ''}
+        <button type="button" class="btn primary" data-act="buyGoal">🫙 حوّش لها</button>
+      </div>`;
   }
 
   // ===================== الزراير السريعة =====================
@@ -1762,11 +1807,24 @@
       render();
     },
     closeSheet: () => closeSheet(),
+    canBuy: () => openSheet(buySheet()),
+    buyRecord: (d, el) => {
+      const f = el.closest('form'), amount = parseAmount(f.amount.value), what = f.what.value.trim();
+      openSheet(expenseForm());
+      const x = $('form[data-form="expense"]'); x.amount.value = amount; x.note.value = what;
+    },
+    buyGoal: (d, el) => {
+      const f = el.closest('form'), amount = parseAmount(f.amount.value), what = f.what.value.trim();
+      openSheet(goalForm());
+      const g = $('form[data-form="goal"]'); g.name.value = what; g.target.value = amount;
+      updateGoalPreview(g);
+    },
     addMenu: () => openSheet(`<h2>تضيف إيه؟</h2><div class="choice">
       <button class="card" data-act="addExpense"><span class="ci">🧾</span><b>مصروف</b><small>فلوس صرفتها</small></button>
       <button class="card" data-act="addIncome"><span class="ci">💰</span><b>دخل</b><small>فلوس دخلتلك</small></button>
       <button class="card" data-act="addTx"><span class="ci">🤝</span><b>دين</b><small>سلف أو سداد</small></button>
-      <button class="card" data-act="addSave"><span class="ci">🫙</span><b>حوّش</b><small>في برطمان هدف</small></button></div>`),
+      <button class="card" data-act="addSave"><span class="ci">🫙</span><b>حوّش</b><small>في برطمان هدف</small></button>
+      <button class="card wide" data-act="canBuy"><b>🤔 أقدر أشتريها؟</b><small>اكتب السعر وأنا أقولك</small></button></div>`),
     manageQuick: () => openSheet(quickSheet(), { type: 'quick' }),
     quickAdd: (d) => {
       const q = db.quick.find((x) => x.id === d.id); if (!q) return;
@@ -2263,6 +2321,7 @@
       save(); closeSheet(); render(); toast('اتوزّعوا ✓ 💪');
       if (db.goals.filter((g) => goalStats(g).done).length > doneBefore) celebrate();
     },
+    buy() {}, // النتيجة بتظهر وإنت بتكتب
     income(f, fd) {
       const amount = parseAmount(fd.get('amount'));
       if (!(amount > 0)) return toast('اكتب مبلغ صحيح', true);
@@ -2338,6 +2397,8 @@
     if (sf) updateSubForm(sf);
     const yf = e.target.closest('form[data-form="payfirst"]');
     if (yf) updatePayPreview(yf);
+    const bf = e.target.closest('form[data-form="buy"]');
+    if (bf) updateBuy(bf);
   });
   document.addEventListener('change', (e) => {
     const pf = e.target.closest('form[data-form="plan"]');
