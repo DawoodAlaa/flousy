@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.9.0';
+  const APP_VERSION = '1.9.1';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -439,6 +439,7 @@
     document.body.classList.remove('noscroll');
     sheetCtx = null;
     if (document.activeElement) document.activeElement.blur();
+    clearTimeout(sheetTimer);
     sheetTimer = setTimeout(() => { w.hidden = true; $('#sheetBody').innerHTML = ''; }, 280);
   }
 
@@ -1197,7 +1198,9 @@
         <button class="row" data-act="editExpense" data-id="${e.id}" data-backcat="${esc(cid)}">
           <div class="grow"><div class="t">${esc(e.note || c.name)}</div><div class="s">${fDay(e.date)}${e.wallet ? ' · ' + esc(walletName(e.wallet)) : ''}${e.sub ? ' · 🔁 تلقائي' : ''}</div></div>
           <div class="end">${money(e.amount)}</div></button>`).join('')}</div></div>` : '<p class="muted">مفيش حاجة في الشهر ده.</p>'}
-      <button class="btn primary block" style="margin-top:12px" data-act="addExpense" data-cat="${esc(cid)}" data-backcat="${esc(cid)}">➕ ${c.target > 0 ? 'سجّل مبلغ' : 'مصروف'} في ${esc(c.name)}</button>`;
+      <button class="btn primary block" style="margin-top:12px" data-act="addExpense" data-cat="${esc(cid)}" data-backcat="${esc(cid)}">➕ ${c.target > 0 ? 'سجّل مبلغ' : 'مصروف'} في ${esc(c.name)}</button>
+      ${c.target > 0 ? `<div class="btn-row"><button class="btn" data-act="addMonthly" data-id="${esc(cid)}">✏️ المبلغ الشهري</button>
+        <button class="btn danger" data-act="stopMonthly" data-id="${esc(cid)}">🗑 حذف البند</button></div>` : ''}`;
   }
 
   function expenseForm(id = '', presetWallet, presetCat) {
@@ -1575,7 +1578,8 @@
             <div style="display:flex;justify-content:space-between;gap:8px"><span class="t">${esc(c.name)}</span><small>${moneyTxt(paid)} / ${moneyTxt(c.target)}</small></div>
             <div class="bar"><i style="width:${Math.min(100, (paid / c.target) * 100)}%"></i></div>
             <div class="s">${rest > 0 ? `فاضل ${moneyTxt(rest)} الشهر ده` : '<span class="pos">✓ خلّصت الشهر ده</span>'}</div></div></button>
-          <button class="mini-btn" data-act="addExpense" data-cat="${esc(c.id)}">سجّل</button></div>`;
+          <button class="mini-btn" data-act="addExpense" data-cat="${esc(c.id)}">سجّل</button>
+          <button class="del-btn" data-act="stopMonthly" data-id="${esc(c.id)}" aria-label="حذف ${esc(c.name)}">🗑</button></div>`;
       }).join('')}</div></div>`;
     }
     const sugg = db.cats.filter((c) => ['charity', 'invest'].includes(c.id) && !(c.target > 0));
@@ -1673,7 +1677,7 @@
       <label class="field amount"><span>كام كل شهر؟</span><input name="target" inputmode="decimal" placeholder="0" required value="${c?.target || ''}" autofocus></label>
       <p class="hint">كل ما تدفع منه دوس «سجّل»، والباقي بيظهر في الرئيسية.</p>
       <button class="btn primary block">حفظ</button>
-      ${c && c.target > 0 ? `<button type="button" class="btn danger block" style="margin-top:10px" data-act="stopMonthly" data-id="${esc(c.id)}">إلغاء المبلغ الشهري</button>` : ''}
+      ${c && c.target > 0 ? `<button type="button" class="btn danger block" style="margin-top:10px" data-act="stopMonthly" data-id="${esc(c.id)}">🗑 حذف البند</button>` : ''}
     </form>`;
   }
 
@@ -2043,7 +2047,13 @@
     addMonthly: (d) => openSheet(monthlyForm(d.id || '')),
     stopMonthly: (d) => {
       const c = db.cats.find((x) => x.id === d.id); if (!c) return;
-      c.target = 0; save(); closeSheet(); render(); toast('اتلغى');
+      const used = db.expenses.some((e) => e.cat === c.id);
+      if (!confirm(`تحذف «${c.name}» من المبالغ الشهرية؟${used ? '\nاللي دفعته فيه قبل كده هيفضل متسجل في المصاريف.' : ''}`)) return;
+      c.target = 0;
+      // البند اللي إنت ضيفته ومفيش فيه مصاريف بيتمسح خالص
+      const builtIn = DEFAULT_CATS.some(([id]) => id === c.id);
+      if (!builtIn && !used && !c.budget) db.cats = db.cats.filter((x) => x.id !== c.id);
+      save(); closeSheet(); render(); toast('اتحذف ✓');
     },
     applyUpdate: () => applyUpdate(),
     hideInstall: () => { db.settings.hideInstall = true; save(); render(); },
