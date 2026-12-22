@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.9.1';
+  const APP_VERSION = '1.9.2';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -291,6 +291,9 @@
     payback: { label: 'رجّعتله',     sign: +1, hint: 'سدّدت جزء أو كل اللي عليك' },
   };
 
+  // «تظبيط المبلغ» حركة عادية عليها علامة fix: بتغيّر حساب الشخص بس
+  const txLabel = (t) => (t.fix ? 'تظبيط المبلغ' : TX_KINDS[t.kind].label);
+
   function balances() {
     const m = new Map();
     for (const t of db.tx) m.set(t.pid, r2((m.get(t.pid) || 0) + TX_KINDS[t.kind].sign * t.amount));
@@ -364,7 +367,7 @@
     }
     for (const t of db.tx) if (t.wallet === wid) {
       const p = db.people.find((x) => x.id === t.pid);
-      L.push({ date: t.date, c: t.created || 0, amt: -TX_KINDS[t.kind].sign * t.amount, t: `🤝 ${TX_KINDS[t.kind].label} — ${p?.name || ''}`, act: 'openPerson', id: t.pid });
+      L.push({ date: t.date, c: t.created || 0, amt: -TX_KINDS[t.kind].sign * t.amount, t: `🤝 ${txLabel(t)} — ${p?.name || ''}`, act: 'openPerson', id: t.pid });
     }
     for (const p of db.plans) {
       if (p.down && p.downWallet === wid) L.push({ date: p.start, c: p.created || 0, amt: p.dir === 'in' ? p.down : -p.down, t: `📅 ${p.title} — المقدّم`, act: 'openPlan', id: p.id });
@@ -876,12 +879,13 @@
         <div class="k">${b > 0 ? 'ليك عنده' : b < 0 ? 'عليك ليه' : 'الحساب خالص ✅'}</div>
         <div class="v ${cls}">${money(b)}</div>
       </div>
+      <div style="text-align:center;margin:-6px 0 12px"><button class="mini-btn" data-act="fixBalance" data-id="${pid}">🛠 الرقم مش مظبوط؟ ظبّطه</button></div>
       <div class="btn-row">${acts.map(([k, l, c]) => `<button class="btn ${c}" data-act="addTx" data-pid="${pid}" data-kind="${k}">${l}</button>`).join('')}</div>
       <h3>السجل</h3>
       ${rows.length ? `<div class="card" style="padding-block:2px"><div class="rows">${rows.map(({ t, run: r }) => {
         const sg = TX_KINDS[t.kind].sign;
         return `<button class="row" data-act="editTx" data-id="${t.id}">
-          <div class="grow"><div class="t">${TX_KINDS[t.kind].label}${t.note ? ' · ' + esc(t.note) : ''}</div>
+          <div class="grow"><div class="t">${txLabel(t)}${t.note ? ' · ' + esc(t.note) : ''}</div>
             <div class="s">${fDate(t.date)}${t.wallet ? ' · ' + esc(walletName(t.wallet)) : ''}</div></div>
           <div class="end"><div class="${sg > 0 ? 'pos' : 'neg'}">${money(t.amount, sg > 0 ? '+' : '−')}</div>
             <small class="muted">${r === 0 ? 'بقى خالص' : 'بقى ' + balLabel(r)}</small></div>
@@ -970,6 +974,40 @@
     const canFill = (kind === 'repaid' && pb > 0) || (kind === 'payback' && pb < 0);
     fill.hidden = !canFill;
     if (canFill) { fill.dataset.v = Math.abs(pb); fill.textContent = `سدّد الباقي كله (${moneyTxt(pb)})`; }
+  }
+
+  function fixForm(pid) {
+    const p = db.people.find((x) => x.id === pid);
+    const b = balances().get(pid) || 0;
+    return `<form data-form="fix" autocomplete="off">
+      <h2>تظبيط المبلغ — ${esc(p.name)}</h2>
+      <p class="hint" style="margin-top:-6px">اكتب الرقم الصح، والفرق يتسجل لوحده. رصيد فلوسك مش هيتغير.</p>
+      <input type="hidden" name="pid" value="${pid}">
+      <div class="chips kinds">${[['owe', 'عليّا ليه'], ['mine', 'ليّا عنده']].map(([v, l]) =>
+        `<label><input type="radio" name="side" value="${v}" ${(b > 0 ? 'mine' : 'owe') === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+      <label class="field amount"><span>المبلغ الصح كام؟</span><input name="actual" inputmode="decimal" placeholder="0" value="${Math.abs(b)}" required autofocus></label>
+      <div class="effect" id="fixEffect"></div>
+      <label class="field"><span>سبب (اختياري)</span><input name="note" placeholder="مثلًا: نسيت أسجّل حاجة"></label>
+      <button class="btn primary block">حفظ</button>
+    </form>`;
+  }
+
+  // الرقم اللي المفروض الحساب يبقى عليه (موجب = ليّا، سالب = عليّا)
+  function fixTarget(f) {
+    const v = parseAmount(f.actual.value);
+    return v >= 0 ? r2(f.side.value === 'mine' ? v : -v) : NaN;
+  }
+
+  function updateFixForm(f) {
+    const b = balances().get(f.pid.value) || 0, to = fixTarget(f);
+    $('#fixEffect').innerHTML = Number.isNaN(to) ? ''
+      : `<div class="eff"><span>👤 الحساب</span><b>${balLabel(b)} ← <span class="${to > 0 ? 'pos' : to < 0 ? 'neg' : ''}">${balLabel(to)}</span></b></div>`;
+  }
+
+  function fixEntry(t) {
+    return `<h2>تظبيط المبلغ</h2>
+      <p>يوم ${fDate(t.date)} — الفرق ${moneyTxt(t.amount)}${t.note ? ' · ' + esc(t.note) : ''}</p>
+      <button type="button" class="btn danger block" data-act="delTx" data-id="${t.id}">حذف التظبيط</button>`;
   }
 
   function personForm(pid = '') {
@@ -1705,7 +1743,7 @@
       if (p.dir === 'in') instIn += it.amount; else { instOut += it.amount; instOutN++; }
     }
     const tx = {};
-    for (const t of db.tx) if (inMonth(t)) tx[t.kind] = r2((tx[t.kind] || 0) + t.amount);
+    for (const t of db.tx) if (!t.fix && inMonth(t)) tx[t.kind] = r2((tx[t.kind] || 0) + t.amount);
     return { ym, isCur, spent, income, saved, rest, prevSpent, top, perDay, maxDay, subsAmt, instOut: r2(instOut), instOutN, instIn: r2(instIn), tx, n: exps.length };
   }
 
@@ -2068,15 +2106,20 @@
     },
     editTx: (d) => {
       const t = db.tx.find((x) => x.id === d.id); if (!t) return;
+      if (t.fix) return openSheet(fixEntry(t), { type: 'txEdit', id: t.pid });
       openSheet(txForm({ id: t.id }), { type: 'txEdit', id: t.pid });
       updateTxForm($('form[data-form="tx"]'), false);
+    },
+    fixBalance: (d) => {
+      openSheet(fixForm(d.id), { type: 'fix', id: d.id });
+      updateFixForm($('form[data-form="fix"]'));
     },
     newPerson: () => openSheet(personForm()),
     openPerson: (d) => openSheet(personSheet(d.id), { type: 'person', id: d.id }),
     editPerson: (d) => openSheet(personForm(d.id), { type: 'editPerson', id: d.id }),
     delTx: (d) => {
       const t = db.tx.find((x) => x.id === d.id);
-      if (!t || !confirm(`تمسح الحركة دي؟\n${TX_KINDS[t.kind].label} ${moneyTxt(t.amount)} — ${fDate(t.date)}`)) return;
+      if (!t || !confirm(`تمسح الحركة دي؟\n${txLabel(t)} ${moneyTxt(t.amount)} — ${fDate(t.date)}`)) return;
       db.tx = db.tx.filter((x) => x.id !== d.id);
       if (sheetCtx?.type === 'txEdit') { save(); render(); openSheet(personSheet(t.pid), { type: 'person', id: t.pid }); }
       else afterChange();
@@ -2094,7 +2137,7 @@
       const b = balances().get(p.id) || 0;
       const txs = db.tx.filter((t) => t.pid === p.id).sort((a, b2) => a.date.localeCompare(b2.date));
       const lines = [`كشف حساب: ${p.name}`, `بتاريخ ${fDate(today())}`, ''];
-      for (const t of txs) lines.push(`${fDate(t.date)} — ${TX_KINDS[t.kind].label}: ${moneyTxt(t.amount)}${t.note ? ' (' + t.note + ')' : ''}`);
+      for (const t of txs) lines.push(`${fDate(t.date)} — ${txLabel(t)}: ${moneyTxt(t.amount)}${t.note ? ' (' + t.note + ')' : ''}`);
       lines.push('', b === 0 ? 'الحساب خالص ✅' : b > 0 ? `الباقي عليك: ${moneyTxt(b)}` : `الباقي ليك: ${moneyTxt(b)}`);
       const text = lines.join('\n');
       try {
@@ -2225,7 +2268,7 @@
       const debts = [['الشخص', 'التاريخ', 'النوع', 'المبلغ', 'التأثير', 'ملاحظة']];
       for (const p of db.people) {
         for (const t of db.tx.filter((x) => x.pid === p.id).sort((a, b) => a.date.localeCompare(b.date))) {
-          debts.push([p.name, t.date, TX_KINDS[t.kind].label, t.amount, TX_KINDS[t.kind].sign * t.amount, t.note || '']);
+          debts.push([p.name, t.date, txLabel(t), t.amount, TX_KINDS[t.kind].sign * t.amount, t.note || '']);
         }
         const b = bal.get(p.id) || 0;
         debts.push([p.name, '', 'الرصيد', Math.abs(b), b, b > 0 ? 'ليّا' : b < 0 ? 'عليّا' : 'خالص'], []);
@@ -2291,6 +2334,20 @@
       save(); render();
       openSheet(personSheet(pid), { type: 'person', id: pid });
       toast(old ? 'اتعدلت ✓' : 'اتسجلت ✓');
+    },
+    fix(f, fd) {
+      const pid = fd.get('pid');
+      const to = fixTarget(f);
+      if (Number.isNaN(to)) return toast('اكتب رقم صحيح', true);
+      const b = balances().get(pid) || 0;
+      const delta = r2(to - b);
+      if (delta !== 0) {
+        const kind = delta > 0 ? (b < 0 ? 'payback' : 'lend') : (b > 0 ? 'repaid' : 'borrow');
+        db.tx.push({ id: uid(), pid, kind, fix: true, amount: Math.abs(delta), date: today(), note: (fd.get('note') || '').trim(), wallet: null, created: Date.now() });
+        save(); render();
+      }
+      openSheet(personSheet(pid), { type: 'person', id: pid });
+      toast(delta === 0 ? 'الرقم مظبوط أصلًا 👌' : 'المبلغ اتظبط ✓');
     },
     person(f, fd) {
       const name = (fd.get('name') || '').trim();
@@ -2530,6 +2587,8 @@
     if (pf) updatePlanPreview(pf);
     const tf = e.target.closest('form[data-form="tx"]');
     if (tf) updateTxForm(tf, false);
+    const xf = e.target.closest('form[data-form="fix"]');
+    if (xf) updateFixForm(xf);
     const gf = e.target.closest('form[data-form="goal"]');
     if (gf) updateGoalPreview(gf);
     const sf = e.target.closest('form[data-form="sub"]');
