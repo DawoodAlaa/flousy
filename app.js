@@ -2,7 +2,7 @@
 'use strict';
 (() => {
   const KEY = 'flousy-data-v1';
-  const APP_VERSION = '1.6.0';
+  const APP_VERSION = '1.7.0';
 
   // ===================== أدوات مساعدة =====================
   const $ = (s, r = document) => r.querySelector(s);
@@ -581,13 +581,6 @@
     const yl = hasW ? yesterdayLeft(dayPlan()) : 0;
     if (yl) html += `<div class="banner sum"><div class="bi">🐷</div><div><b>امبارح فضل منك ${moneyTxt(yl)}</b>تحوّشهم؟</div>
       <button class="mini-btn" data-act="saveLeft" data-v="${yl}">حوّش</button><button class="x" data-act="skipLeft" aria-label="لأ">✕</button></div>`;
-    html += `<div class="quick q4">
-      <button data-act="addExpense"><span class="qi">🧾</span>مصروف</button>
-      <button data-act="addIncome"><span class="qi">💰</span>دخل</button>
-      <button data-act="addTx"><span class="qi">🤝</span>دين</button>
-      <button data-act="addSave"><span class="qi">🎯</span>حوّش</button>
-    </div>`;
-
     // المواعيد الجاية: أقساط + اشتراكات
     const lim = addDays(today(), 30);
     const ups = upcoming(30).map((x) => ({ ...x, d: x.it.due, kind: 'inst' }));
@@ -624,10 +617,9 @@
 
     // الأهداف
     if (db.goals.length) {
-      html += `<div class="card"><div class="card-title"><h3>🎯 أهدافك</h3><button class="link" data-act="tab" data-tab="goals">الكل</button></div><div class="rows">
-        ${db.goals.slice(0, 3).map((g) => { const s = goalStats(g); return `<button class="row" data-act="openGoal" data-id="${g.id}">
-          <div class="emoji">${esc(g.icon || '🎯')}</div><div class="grow"><div style="display:flex;justify-content:space-between;gap:8px"><span class="t">${esc(g.name)}</span><small>${Math.round(s.pct)}%</small></div>
-          <div class="bar"><i style="width:${s.pct}%"></i></div><div class="s">${moneyTxt(s.saved)} من ${moneyTxt(g.target)}</div></div></button>`; }).join('')}
+      html += `<div class="card"><div class="card-title"><h3>🎯 أهدافك</h3><button class="link" data-act="tab" data-tab="goals">الكل</button></div><div class="jar-row">
+        ${db.goals.slice(0, 3).map((g) => { const s = goalStats(g); return `<button data-act="openGoal" data-id="${g.id}">
+          ${jarSVG(s.pct, 'mini')}<b>${esc(g.name)}</b><small>${Math.floor(s.pct)}%</small></button>`; }).join('')}
       </div></div>`;
     }
 
@@ -1334,15 +1326,63 @@
     return 'قولّي خلال كام شهر أو هتحوّش كام في الشهر، وأنا أحسبلك.';
   }
 
+  // برطمان 3D بيتملي دهب على قد اللي اتحوّش
+  let jarSeq = 0;
+  function jarSVG(pct, cls = '') {
+    const n = ++jarSeq;
+    const level = pct <= 0 ? 0 : Math.max(5, Math.min(100, pct));
+    const top = 120 - (level / 100) * 82;
+    const body = 'M30 24 H70 V30 C70 36 88 38 88 52 V106 C88 118 78 124 66 124 H34 C22 124 12 118 12 106 V52 C12 38 30 36 30 30 Z';
+    const coin = (x, y) => `<ellipse cx="${x}" cy="${y}" rx="11" ry="4.2" fill="url(#c${n})" stroke="#92600a" stroke-width=".7"/>`;
+    const coins = level
+      ? [[28, 2], [50, -1], [71, 2], [39, 5], [62, 5]].map(([x, d]) => coin(x, top + d)).join('')
+        + [[30, 116], [52, 118], [72, 115], [40, 109], [64, 108]].filter(([, y]) => y > top + 8).map(([x, y]) => coin(x, y)).join('')
+      : '';
+    return `<svg class="jar ${cls}" viewBox="0 0 100 136" aria-hidden="true">
+      <defs>
+        <clipPath id="k${n}"><path d="${body}"/></clipPath>
+        <linearGradient id="f${n}" x1="0" x2="1"><stop offset="0" stop-color="#d97706"/><stop offset=".35" stop-color="#fcd34d"/><stop offset=".65" stop-color="#f59e0b"/><stop offset="1" stop-color="#92400e"/></linearGradient>
+        <linearGradient id="c${n}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fef3c7"/><stop offset="1" stop-color="#f59e0b"/></linearGradient>
+        <linearGradient id="g${n}" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".34"/><stop offset=".25" stop-color="#fff" stop-opacity=".06"/><stop offset=".75" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".22"/></linearGradient>
+        <linearGradient id="l${n}" x1="0" x2="1"><stop offset="0" stop-color="#0f766e"/><stop offset=".35" stop-color="#5eead4"/><stop offset="1" stop-color="#115e59"/></linearGradient>
+      </defs>
+      <ellipse cx="50" cy="129" rx="36" ry="5.5" fill="#000" opacity=".22"/>
+      <path d="${body}" class="jar-back"/>
+      <g clip-path="url(#k${n})">
+        ${level ? `<rect x="0" y="${top}" width="100" height="${130 - top}" fill="url(#f${n})"/><ellipse cx="50" cy="${top}" rx="42" ry="6" fill="#fde68a"/>` : ''}
+        ${coins}
+        <rect x="0" y="20" width="100" height="110" fill="url(#g${n})"/>
+        <rect x="19" y="50" width="7" height="58" rx="3.5" fill="#fff" opacity=".38"/>
+      </g>
+      <path d="${body}" class="jar-glass"/>
+      <rect x="25" y="12" width="50" height="14" rx="4" fill="url(#l${n})"/>
+      <ellipse cx="50" cy="12.5" rx="25" ry="4" fill="#99f6e4"/>
+      <ellipse class="drop-coin" cx="50" cy="0" rx="10" ry="4" fill="url(#c${n})" stroke="#92600a" stroke-width=".8" style="--to:${Math.min(top, 112)}px"/>
+    </svg>`;
+  }
+
   function goalCard(g) {
     const s = goalStats(g);
-    return `<button class="card goal" data-act="openGoal" data-id="${g.id}">
-      <div class="card-title" style="margin-bottom:4px"><h3>${esc(g.icon || '🎯')} ${esc(g.name)}</h3><span class="badge ${s.done ? 'pos' : ''}">${Math.round(s.pct)}%</span></div>
-      <div class="bar ${s.done ? '' : ''}"><i style="width:${s.pct}%"></i></div>
-      <div style="display:flex;justify-content:space-between;margin:6px 0;font-size:14px"><span>${moneyTxt(s.saved)} من ${moneyTxt(g.target)}</span>${s.done ? '' : `<span class="muted">باقي ${moneyTxt(s.rem)}</span>`}</div>
-      <div class="s" style="font-size:13px">${goalPlanText(g, s)}</div>
-      ${!s.done && s.monthNeed > 0 ? `<div class="s" style="font-size:13px;margin-top:4px">الشهر ده: حوّشت ${moneyTxt(s.savedMonth)} من ${moneyTxt(Math.ceil(s.monthNeed))} ${s.monthLeft <= 0 ? '<span class="pos">✓</span>' : ''}</div>` : ''}
+    const line = s.done ? '<span class="pos">🎉 اكتمل</span>'
+      : s.late ? '<span class="danger-t">المدة خلصت</span>'
+      : s.perDay > 0 ? `حوّش ${moneyTxt(Math.ceil(s.perDay))} في اليوم` : 'دوس وحدد المدة';
+    return `<button class="card jar-card" data-act="openGoal" data-id="${g.id}">
+      ${jarSVG(s.pct)}
+      <b>${esc(g.icon || '🎯')} ${esc(g.name)}</b>
+      <span class="pct">${Math.floor(s.pct)}%</span>
+      <small>${moneyTxt(s.saved)} من ${moneyTxt(g.target)}</small>
+      <small>${line}</small>
     </button>`;
+  }
+
+  function celebrate() {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const box = document.createElement('div');
+    box.className = 'confetti';
+    box.innerHTML = Array.from({ length: 40 }, (_, i) =>
+      `<i style="left:${Math.random() * 100}%;animation-delay:${Math.random() * 0.6}s;background:${['#fbbf24', '#34d399', '#60a5fa', '#fb7185'][i % 4]}"></i>`).join('');
+    document.body.appendChild(box);
+    setTimeout(() => box.remove(), 3200);
   }
 
   function viewGoals() {
@@ -1357,7 +1397,7 @@
     } else {
       html += `<div class="stats"><div class="stat"><div class="k">محوّش كله</div><div class="v pos">${money(saved)}</div></div>
         <div class="stat"><div class="k">مطلوب الشهر ده</div><div class="v">${money(db.goals.reduce((x, g) => x + goalStats(g).monthLeft, 0))}</div></div></div>`;
-      html += db.goals.map(goalCard).join('');
+      html += `<div class="jars">${db.goals.map(goalCard).join('')}</div>`;
     }
     html += `<div class="section-h" style="margin-top:20px"><h3>📆 مبالغ ثابتة كل شهر</h3><button class="link" data-act="addMonthly">➕ بند</button></div>
       <p class="hint" style="margin-top:-4px">صدقة، استثمار… حدد مبلغ كل شهر وسجّل اللي بتدفعه.</p>`;
@@ -1382,10 +1422,10 @@
     if (!g) return '';
     const s = goalStats(g);
     const mv = db.moves.filter((m) => m.type === 'save' && m.goal === id).sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
-    return `<div class="sheet-head"><div class="avatar big">${esc(g.icon || '🎯')}</div><h2>${esc(g.name)}</h2></div>
+    const drop = ui.coin === id; ui.coin = null;
+    return `<div class="sheet-head">${jarSVG(s.pct, drop ? 'big drop' : 'big')}<h2>${esc(g.icon || '🎯')} ${esc(g.name)}</h2></div>
       <div class="bal-card pos"><div class="k">محوّش</div><div class="v pos">${money(s.saved)}</div>
-        <div class="bar" style="margin:8px 0 4px"><i style="width:${s.pct}%"></i></div>
-        <div style="font-size:13px">${Math.round(s.pct)}% من ${moneyTxt(g.target)}${s.done ? '' : ` · باقي ${moneyTxt(s.rem)}`}</div></div>
+        <div style="font-size:13px">${Math.floor(s.pct)}% من ${moneyTxt(g.target)}${s.done ? '' : ` · باقي ${moneyTxt(s.rem)}`}</div></div>
       <div class="preview">${goalPlanText(g, s)}</div>
       <div class="btn-row">
         <button class="btn primary" data-act="addSave" data-goal="${id}" data-dir="1">➕ حوّش</button>
@@ -1722,6 +1762,11 @@
       render();
     },
     closeSheet: () => closeSheet(),
+    addMenu: () => openSheet(`<h2>تضيف إيه؟</h2><div class="choice">
+      <button class="card" data-act="addExpense"><span class="ci">🧾</span><b>مصروف</b><small>فلوس صرفتها</small></button>
+      <button class="card" data-act="addIncome"><span class="ci">💰</span><b>دخل</b><small>فلوس دخلتلك</small></button>
+      <button class="card" data-act="addTx"><span class="ci">🤝</span><b>دين</b><small>سلف أو سداد</small></button>
+      <button class="card" data-act="addSave"><span class="ci">🫙</span><b>حوّش</b><small>في برطمان هدف</small></button></div>`),
     manageQuick: () => openSheet(quickSheet(), { type: 'quick' }),
     quickAdd: (d) => {
       const q = db.quick.find((x) => x.id === d.id); if (!q) return;
@@ -2164,9 +2209,12 @@
       if (!db.goals.some((g) => g.id === gid)) return toast('اختار الهدف', true);
       if (dir < 0 && amount > savedFor(gid)) return toast(`محوّش فيه ${moneyTxt(savedFor(gid))} بس`, true);
       if (fd.get('left')) db.settings.leftDone = fd.get('left');
+      const goal = db.goals.find((g) => g.id === gid), wasDone = goalStats(goal).done;
       db.moves.push({ id: uid(), type: 'save', goal: gid, wallet: fd.get('wallet') || null, amount: r2(dir * amount), date: fd.get('date') || today(), note: '', created: Date.now() });
       save(); render();
+      if (dir > 0) ui.coin = gid;
       openSheet(goalSheet(gid), { type: 'goal', id: gid });
+      if (!wasDone && goalStats(goal).done) celebrate();
       toast(dir > 0 ? 'حوّشت ✓ 💪' : 'اتسجل ✓');
     },
     monthly(f, fd) {
@@ -2206,12 +2254,14 @@
       const list = checkedPay(f);
       if (!list.length) return toast('علّم على حاجة واحدة على الأقل', true);
       const wallet = fd.get('wallet') || mainWallet();
+      const doneBefore = db.goals.filter((g) => goalStats(g).done).length;
       for (const x of list) {
         if (x.kind === 'g') db.moves.push({ id: uid(), type: 'save', goal: x.id, wallet, amount: r2(x.amt), date: today(), note: '', created: Date.now() });
         else db.expenses.push({ id: uid(), amount: r2(x.amt), cat: x.id, date: today(), note: '', wallet, created: Date.now() });
       }
       delete db.settings.payFirst;
       save(); closeSheet(); render(); toast('اتوزّعوا ✓ 💪');
+      if (db.goals.filter((g) => goalStats(g).done).length > doneBefore) celebrate();
     },
     income(f, fd) {
       const amount = parseAmount(fd.get('amount'));
